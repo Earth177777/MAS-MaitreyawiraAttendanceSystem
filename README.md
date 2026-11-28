@@ -55,7 +55,7 @@ A lost manual admin password is replaced from the server with `server admin-key 
 
 ## Login background
 
-Save the photo as `web/public/login-background.jpg`, then run `npm run build` in `web/` and reload.
+The photo is `web/public/login-background.jpg` (original: `assets/MW_GEDUNG.png`). To change it, replace that file, run `npm run build` in `web/` and reload.
 
 ## Checks
 

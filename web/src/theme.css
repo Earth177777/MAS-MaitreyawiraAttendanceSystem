@@ -223,6 +223,10 @@ details > .stack { margin-top: 12px; }
    Until then a plain shaded page colour shows. */
 .login-page { background: linear-gradient(rgba(15, 17, 18, .25), rgba(15, 17, 18, .55)), url('/login-background.jpg') center / cover no-repeat fixed, var(--bg); }
 .login-page .shell.narrow { width: min(480px, calc(100% - 32px)); box-shadow: 0 20px 60px rgba(0, 0, 0, .35); }
+/* On wide screens the box sits on the right, so the school sign in the photo stays visible. */
+@media (min-width: 1000px) {
+  .login-page .shell.narrow { width: 440px; margin: auto clamp(24px, 6vw, 112px) auto auto; }
+}
 
 /* 404: the look DESIGN.MD Part E requires (gradient, rounded card, loop) */
 .lost { justify-content: center; align-items: center; gap: 12px; padding: 16px; }

@@ -4,6 +4,18 @@
 
 No `CHANGELOG.md` exists yet because no product change is complete.
 
+## 2026-11-29 (+08:00): restore point for the login background
+
+The owner asked to save ("Yes, save them"). The commit containing this entry includes the photo, the login layout and their records, so the "not committed" notes in the two entries below describe the time before it. Nothing was pushed.
+
+## 2026-11-29 (+08:00): login box moved right
+
+At the owner's request, on windows 1000 px wide or more the login box sits on the right so the school sign shows. Web build passed. Admin sign-in and connect pages looked at in the browser at 1280x800, so the school crest and name show. At 390 px wide the box fits with no sideways scroll (measured). Full checks not rerun (style only). Not committed.
+
+## 2026-11-29 (+08:00): login background added
+
+Moved `MW_GEDUNG.png` from the owner's Downloads folder to `assets/`, at their request, and made a 1920-wide JPEG for the app. Web build passed; the app serves the photo, and the connect page was looked at in the browser. The centred login box covers the school crest and part of the sign. Full checks were not rerun (no code changed). Not committed yet.
+
 ## 2026-11-29 (+08:00): local Git
 
 At the owner's request ("Yes, set up Git"), a local repository was created on branch `main` with a first commit as a restore point. Nothing was pushed; no remote exists. `.devdata/`, `.superpowers/`, dependencies and builds are ignored. Staged files were searched for the saved development secrets of 10 or more characters; none was found. Earlier entries saying no Git repository exists describe the time before this. P-13 (folder name capitals) is still open.
