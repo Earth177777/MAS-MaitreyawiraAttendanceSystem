@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; script-src 'unsafe-inline'; base-uri 'self'; form-action 'none';">
+    <title>Page Not Found | Webtinous</title>
+    <style>
+        /* --- BRAND VARIABLES --- */
+        :root {
+            --c-blue: #2b57f5;
+            --c-purple: #9d3bf2;
+            --c-pink: #f03aa6;
+            --c-orange: #ff7b29;
+            --bg-light: #f4f5f7;
+            --text-dark: #2d3436;
+            --glass-border: rgba(255, 255, 255, 0.6);
+        }
+
+        /* --- BACKGROUND ANIMATION --- */
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            min-height: 100vh;
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-dark);
+            /* Moving Gradient Mesh */
+            background: linear-gradient(-45deg, var(--c-blue), var(--bg-light), var(--c-purple), var(--bg-light), var(--c-pink));
+            background-size: 400% 400%;
+            animation: gradientBG 15s ease infinite;
+            position: relative;
+            overflow-x: hidden;
+        }
+
+        /* --- FLOATING STARS --- */
+        .star-container {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            overflow: hidden;
+            z-index: 1; 
+            pointer-events: none;
+        }
+
+        .sparkle-star {
+            position: absolute;
+            color: var(--c-orange);
+            width: 24px;
+            height: 24px;
+            opacity: 0;
+            animation: floatUpTwinkle linear infinite;
+        }
+        
+        .sparkle-star svg { width: 100%; height: auto; fill: currentColor; }
+        .s1 { left: 10%; bottom: -30px; animation-duration: 8s; animation-delay: 0s; transform: scale(0.8); }
+        .s2 { left: 30%; bottom: -30px; animation-duration: 12s; animation-delay: 2s; transform: scale(1.2); }
+        .s3 { left: 55%; bottom: -30px; animation-duration: 10s; animation-delay: 5s; transform: scale(0.6); }
+        .s4 { left: 75%; bottom: -30px; animation-duration: 14s; animation-delay: 1s; transform: scale(1); }
+        .s5 { left: 90%; bottom: -30px; animation-duration: 9s; animation-delay: 3s; transform: scale(0.9); }
+
+        /* --- GLASS CARD CONTAINER --- */
+        .glass-card {
+            position: relative;
+            z-index: 10;
+            text-align: center;
+            padding: 40px 40px 20px 40px;
+            max-width: 460px;
+            width: 90%;
+            background: rgba(255, 255, 255, 0.85);
+            backdrop-filter: blur(25px);
+            -webkit-backdrop-filter: blur(25px);
+            border-radius: 35px;
+            border: 1px solid var(--glass-border);
+            box-shadow: 0 30px 60px rgba(0,0,0,0.1);
+            opacity: 0;
+            animation: fadeUpIn 0.8s cubic-bezier(0.25, 1, 0.5, 1) forwards 0.2s;
+            margin: 20px 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .logo-container img {
+            width: 80px;
+            height: auto;
+            margin-bottom: 5px;
+            display: block;
+        }
+
+        /* --- TYPOGRAPHY --- */
+        h1 {
+            font-size: 5rem;
+            line-height: 1;
+            margin: 0;
+            font-weight: 900;
+            background: linear-gradient(135deg, var(--c-blue), var(--c-purple), var(--c-pink));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            letter-spacing: -3px;
+        }
+
+        h2 { font-size: 1.4rem; margin: 10px 0 10px 0; font-weight: 700; }
+        p { color: #636e72; line-height: 1.5; margin-bottom: 25px; font-size: 0.95rem; }
+
+        /* --- LOOP ANIMATION --- */
+        .loop-loader {
+            display: block;
+            margin: 15px auto;
+            width: 60px;
+            height: 60px;
+            animation: rotateLoader 2s linear infinite;
+        }
+        .dot-1 { fill: var(--c-blue); }
+        .dot-2 { fill: var(--c-purple); }
+        .dot-3 { fill: var(--c-pink); }
+
+        /* --- MAIN BUTTON --- */
+        .btn-modern {
+            text-decoration: none;
+            padding: 12px 30px;
+            border-radius: 50px;
+            font-weight: 700;
+            color: white;
+            background: linear-gradient(90deg, var(--c-blue), var(--c-purple));
+            box-shadow: 0 10px 25px -5px rgba(43, 87, 245, 0.4);
+            transition: all 0.3s ease;
+            display: inline-block;
+            margin-bottom: 30px;
+        }
+        .btn-modern:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 15px 30px -5px rgba(157, 59, 242, 0.5);
+            background: linear-gradient(90deg, var(--c-purple), var(--c-pink));
+        }
+
+        /* --- CONTACT SECTION --- */
+        .contact-section {
+            border-top: 1px solid rgba(0,0,0,0.08);
+            padding-top: 25px;
+            width: 100%;
+            text-align: left;
+        }
+        
+        .contact-header {
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #b2bec3;
+            font-weight: 700;
+            margin-bottom: 15px;
+            text-align: center;
+        }
+
+        .contact-list {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .contact-item {
+            display: flex;
+            align-items: center;
+            background: white;
+            padding: 10px 15px;
+            border-radius: 12px;
+            text-decoration: none;
+            color: var(--text-dark);
+            font-size: 0.85rem;
+            font-weight: 500;
+            transition: transform 0.2s, box-shadow 0.2s;
+            border: 1px solid rgba(0,0,0,0.05);
+        }
+
+        .contact-item:hover {
+            transform: translateX(5px);
+            box-shadow: 0 5px 15px rgba(0,0,0,0.05);
+            border-color: var(--c-blue);
+        }
+
+        /* Invisible text placeholder over email to stop visual jumping before JS loads */
+        .email-text {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .c-icon {
+            width: 28px; height: 28px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-right: 12px;
+            color: white;
+            flex-shrink: 0;
+        }
+        
+        .bg-blue { background: var(--c-blue); }
+        .bg-purple { background: var(--c-purple); }
+        .bg-orange { background: var(--c-orange); }
+
+        /* --- COPYRIGHT FOOTER --- */
+        .footer-copy {
+            margin-top: 30px;
+            font-size: 0.75rem;
+            color: #b2bec3;
+            font-weight: 500;
+            letter-spacing: 0.5px;
+        }
+
+        /* --- KEYFRAMES --- */
+        @keyframes gradientBG {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+        @keyframes floatUpTwinkle {
+            0% { transform: translateY(0) rotate(0deg) scale(0.5); opacity: 0; }
+            20% { opacity: 1; transform: translateY(-20vh) rotate(90deg) scale(1); }
+            80% { opacity: 1; transform: translateY(-80vh) rotate(270deg) scale(1); }
+            100% { transform: translateY(-110vh) rotate(360deg) scale(0.5); opacity: 0; }
+        }
+        @keyframes fadeUpIn {
+            from { opacity: 0; transform: translateY(40px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes rotateLoader { 
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); } 
+        }
+
+        @media (max-width: 450px) {
+            .contact-item { font-size: 0.75rem; }
+            .c-icon { width: 24px; height: 24px; margin-right: 8px; }
+            h1 { font-size: 4rem; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="star-container">
+        <div class="sparkle-star s1"><svg viewBox="0 0 24 24"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6Z"/></svg></div>
+        <div class="sparkle-star s2"><svg viewBox="0 0 24 24"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6Z"/></svg></div>
+        <div class="sparkle-star s3"><svg viewBox="0 0 24 24"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6Z"/></svg></div>
+        <div class="sparkle-star s4"><svg viewBox="0 0 24 24"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6Z"/></svg></div>
+        <div class="sparkle-star s5"><svg viewBox="0 0 24 24"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6Z"/></svg></div>
+    </div>
+
+    <div class="glass-card">
+        <div class="logo-container">
+            <img src="webtinouslogo.PNG" alt="Webtinous Logo">
+        </div>
+        
+        <h1>404</h1>
+
+        <svg class="loop-loader" viewBox="0 0 100 100">
+            <circle class="loop-dot dot-1" cx="50" cy="15" r="10" />
+            <circle class="loop-dot dot-2" cx="85" cy="50" r="10" />
+            <circle class="loop-dot dot-3" cx="50" cy="85" r="10" />
+        </svg>
+
+        <h2>Stuck in a loop?</h2>
+        <p>The page you are looking for has vanished.</p>
+        
+        <a href="/" class="btn-modern">Back to Home</a>
+
+        <div class="contact-section">
+            <div class="contact-header">Still lost? Contact us</div>
+            <div class="contact-list">
+                
+                <!-- Notice how the emails are split up into data-user and data-domain -->
+                <a href="#" class="contact-item secure-contact" data-user="webtinouscustomercare" data-domain="gmail.com" rel="noopener noreferrer">
+                    <div class="c-icon bg-purple">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+                    </div>
+                    <span class="email-text">Contacting...</span>
+                </a>
+
+                <a href="#" class="contact-item secure-contact" data-user="sales" data-domain="webtinous.com" rel="noopener noreferrer">
+                    <div class="c-icon bg-blue">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>
+                    </div>
+                    <span class="email-text">Contacting...</span>
+                </a>
+
+                <a href="#" class="contact-item secure-contact" data-user="webtinous" data-domain="gmail.com" rel="noopener noreferrer">
+                    <div class="c-icon bg-orange">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>
+                    </div>
+                    <span class="email-text">Contacting...</span>
+                </a>
+
+            </div>
+        </div>
+
+        <div class="footer-copy">
+            &copy; <span id="copyright-year"></span> Webtinous. All rights reserved.
+        </div>
+
+    </div>
+
+    <!-- Security Script: Assembles emails and handles DOM updates instantly without exposing data to scrapers -->
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            // Unobtrusive year insertion 
+            document.getElementById('copyright-year').textContent = new Date().getFullYear();
+
+            // Email Obfuscation Logic
+            const secureContacts = document.querySelectorAll('.secure-contact');
+            secureContacts.forEach(contact => {
+                const user = contact.getAttribute('data-user');
+                const domain = contact.getAttribute('data-domain');
+                if (user && domain) {
+                    const fullEmail = user + '@' + domain;
+                    contact.setAttribute('href', 'mailto:' + fullEmail);
+                    contact.querySelector('.email-text').textContent = fullEmail;
+                }
+            });
+        });
+    </script>
+</body>
+</html>

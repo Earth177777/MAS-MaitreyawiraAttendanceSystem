@@ -1,0 +1,15 @@
+{
+  "name": "mas-desktop",
+  "productName": "Maitreyawira Attendance System",
+  "author": "Maitreyawira Innovation Technology Club",
+  "private": true,
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "electron": "45.5.0"
+  }
+}

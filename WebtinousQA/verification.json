@@ -1,0 +1,119 @@
+{
+  "version": "6.0.0",
+  "date": "2026-11-04",
+  "owner": "Webtinous \u00b7 by Continous Group",
+  "workspace": "webtinousQA/",
+  "standard_count": 13,
+  "guide_count": 14,
+  "entry_point": "webtinousstandard.md",
+  "revision": "Functional, visually polished GitHub README standard and entry SOP",
+  "checks": {
+    "all_source_files_match": true,
+    "google_docs_all_fourteen_tabs_observed": true,
+    "google_docs_all_fourteen_text_readbacks_match": true,
+    "required_first_read_rule_all_modules": true,
+    "navigator_first_in_google_docs": true,
+    "all_fourteen_use_cases_procedures_records_and_completion": true,
+    "md_owns_version_changelog_updatelog_github_documentation": true,
+    "github_readme_identity_core_functions_setup_usage_help_and_rights": true,
+    "collection_readme_functional_quick_start_and_core_functions": true,
+    "required_branding_all_modules": true,
+    "explicit_required_404_design": true,
+    "standalone_production_release_playbook": true,
+    "major_minor_patch_examples": true,
+    "shared_gates_and_intake_single_source": true,
+    "navigator_native_watermark_applied": true,
+    "previous_thirteen_native_watermarks_previously_verified": true,
+    "readme_local_links": true,
+    "svg_structure": true,
+    "html_deliverables": false
+  },
+  "google_docs_verification_method": "Copied each saved document-tab body through the native UI into a plain-text review document. All fourteen retained normalized token sequences were compared directly with source and matched. Normalization removes presentational Markdown, link destinations, code-fence language labels, ordered-list markers, punctuation, and whitespace. This confirms body word content and order, not pixel-identical formatting or link targets. The entry SOP was also reviewed visually at the beginning. The navigator was moved to the first document tab. Its rendered directory uses the fourteen observed Google Docs tab URLs; local Markdown retains verified relative file links. The new native watermark was set to 90% transparency behind text; earlier watermarks remain in place.",
+  "history": "Original source backup retained; Google Docs v6 checkpoint saved.",
+  "results": [
+    {
+      "standard": "webtinousstandard.md",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "5962262a5474f77bface95d7e5843f23341aaa4bc9531c0105b726ecb7b0d403"
+    },
+    {
+      "standard": "SOFTWARE.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "d70b9770ca94ff91ac0f361602f97c50d906a245e8551b275156e89073dd1f5e"
+    },
+    {
+      "standard": "CIA.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "17e3904ef140ab7e85afe6b953128729c1b4a450592de39e2b7bc3db5640e0aa"
+    },
+    {
+      "standard": "DESIGN.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "95d2b8d8650dc789cbffdc884a3b4b34856690defa613d8153ec380dc253039c"
+    },
+    {
+      "standard": "MD.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "2e351c7ef246132ec082bc5121da79fa696f3ee7b9ac7acc3a5864d7eb313511"
+    },
+    {
+      "standard": "MAINTENANCE.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "98a630316c9835367fb5bf84be442d58073a2edad4cd6f5e3da315afdddd5dfa"
+    },
+    {
+      "standard": "HARDWARE.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "b0d0c843ab2cb21eb94df72e43c83f1dd6d6af499e0aa0b5d7005ae597492b97"
+    },
+    {
+      "standard": "MOTIONVIDEO.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "fcccdd396df73d2c0a511390d7f24615c01373b1ce2cb4f6de9f9a5e79df4d95"
+    },
+    {
+      "standard": "CONTINUOUS.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "17d0a80855c8e0425f64109bbec1eb087811c60957fdd744f8d6ac278c2f61c7"
+    },
+    {
+      "standard": "MAPPING.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "d13463caefc55681620533f13764363d621be442a6578fe535dd0bc453aaccfc"
+    },
+    {
+      "standard": "REQUIREMENTS.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "8bb425885fdee71e8adf4ddee3cfd9ce2c167c0e9372428e315c0e584c207f8d"
+    },
+    {
+      "standard": "TESTING.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "c73f6c9f7170ce379bebfb791ec324ff4ba50816cb9215685355ad26f1cf9595"
+    },
+    {
+      "standard": "OPERATIONS.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "16e040cbc80861e71e6764b3f6c7c0735cfcbdc3dcd33add5c1e692c03095079"
+    },
+    {
+      "standard": "BUILD.MD",
+      "source_matches": true,
+      "google_docs_normalized_text_matches": true,
+      "source_sha256": "dd33230e37a3f90b33f27846fbb3c04a7b15f8a0f8ddab8f01c6f3e16faa1060"
+    }
+  ]
+}

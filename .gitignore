@@ -1,0 +1,7 @@
+.DS_Store
+.devdata/
+.superpowers/
+.env
+*.log
+node_modules/
+web/dist/
