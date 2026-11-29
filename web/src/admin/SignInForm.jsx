@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api } from '../lib/api.js'
+import { BTN, BTN_PRIMARY, ERROR, FIELD, FIELD_LABEL, SEGMENTED } from '../ui/styles.js'
 
 const EMPTY = { username: '', screenName: '', password: '', masterPassword: '' }
 
@@ -37,24 +38,24 @@ export default function SignInForm({ screenKey, onSignedIn, onCancel, cancelLabe
   }
 
   return (
-    <form className="stack" onSubmit={submit}>
-      <div className="segmented two-way" role="group" aria-label="Kind of admin">
+    <form className="flex flex-col gap-4" onSubmit={submit}>
+      <div className={`two-way !grid grid-cols-2 w-full ${SEGMENTED}`} role="group" aria-label="Kind of admin">
         <button type="button" aria-pressed={!whole} onClick={() => { setWhole(false); setError('') }}>Screen admin</button>
         <button type="button" aria-pressed={whole} onClick={() => { setWhole(true); setError('') }}>Whole admin</button>
       </div>
       {whole
-        ? <label className="field-label" key="admin">Admin name<input className="field" required autoFocus autoComplete="username" autoCapitalize="none" value={fields.username} onChange={set('username')} /></label>
-        : <label className="field-label" key="screen">Screen name<input className="field" required autoFocus autoComplete="off" value={fields.screenName} onChange={set('screenName')} /></label>}
-      <label className="field-label">Password<input className="field" required type="password" autoComplete="current-password" value={fields.password} onChange={set('password')} /></label>
+        ? <label className={FIELD_LABEL} key="admin">Admin name<input className={FIELD} required autoFocus autoComplete="username" autoCapitalize="none" value={fields.username} onChange={set('username')} /></label>
+        : <label className={FIELD_LABEL} key="screen">Screen name<input className={FIELD} required autoFocus autoComplete="off" value={fields.screenName} onChange={set('screenName')} /></label>}
+      <label className={FIELD_LABEL}>Password<input className={FIELD} required type="password" autoComplete="current-password" value={fields.password} onChange={set('password')} /></label>
       {whole && (
-        <label className="field-label">Manual admin password (64 characters)
-          <input className="field" required type="password" autoComplete="off" value={fields.masterPassword} onChange={set('masterPassword')} />
+        <label className={FIELD_LABEL}>Manual admin password (64 characters)
+          <input className={FIELD} required type="password" autoComplete="off" value={fields.masterPassword} onChange={set('masterPassword')} />
         </label>
       )}
-      {error && <p className="error" role="alert">{error}</p>}
-      <div className="row end">
-        <button type="button" className="button" onClick={onCancel}>{cancelLabel}</button>
-        <button type="submit" className="button primary" disabled={busy}>{busy ? 'Checking…' : 'Open admin panel'}</button>
+      {error && <p className={ERROR} role="alert">{error}</p>}
+      <div className="flex items-center justify-end gap-2.5 pt-2">
+        <button type="button" className={BTN} onClick={onCancel}>{cancelLabel}</button>
+        <button type="submit" className={BTN_PRIMARY} disabled={busy}>{busy ? 'Checking…' : 'Open admin panel'}</button>
       </div>
     </form>
   )

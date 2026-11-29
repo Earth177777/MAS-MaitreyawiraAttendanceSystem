@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -15,7 +18,7 @@ import (
 )
 
 const (
-	maxPage        = 200
+	maxPage        = 5000 // the admin lists load more rows as they are scrolled
 	maxBulkChanges = 500
 )
 
@@ -86,9 +89,39 @@ func (s *server) screens(r *http.Request, group int64) ([]screenView, error) {
 	return list, nil
 }
 
+type todayLateView struct {
+	recordView
+	LateMinutes int `json:"lateMinutes"`
+}
+
+type todayClassView struct {
+	Class        string  `json:"class"`
+	Total        int     `json:"total"`
+	OnTime       int     `json:"onTime"`
+	Late         int     `json:"late"`
+	Excused      int     `json:"excused"`
+	Absent       int     `json:"absent"`
+	NotCheckedIn int     `json:"notCheckedIn"`
+	CheckedIn    int     `json:"checkedIn"`
+	Rate         float64 `json:"rate"`
+}
+
+type todayRecentView struct {
+	StaffID   int64  `json:"staffId"`
+	Name      string `json:"name"`
+	Method    string `json:"method"`
+	Time      string `json:"time"`
+	Direction string `json:"direction"`
+}
+
 func (s *server) today(w http.ResponseWriter, r *http.Request) {
 	group, date, rules, ok := s.day(w, r)
 	if !ok {
+		return
+	}
+	grp, err := s.store.Group(r.Context(), group)
+	if err != nil {
+		failStore(w, err)
 		return
 	}
 	rows, err := s.store.DayRows(r.Context(), group, date, rules)
@@ -100,13 +133,104 @@ func (s *server) today(w http.ResponseWriter, r *http.Request) {
 	for _, status := range statuses {
 		totals[status] = 0
 	}
-	methods := map[string]int{"card": 0, "manual": 0, "admin": 0}
+	methods := map[string]int{"face": 0, "card": 0, "manual": 0, "admin": 0}
+
+	classMap := map[string]*todayClassView{}
+	notCheckedIn := []recordView{}
+	lateRows := []todayLateView{}
+	clockWarnings := []recordView{}
+	var checkedOut, lateMinSum, lateMinCount int
+
 	for _, row := range rows {
 		totals[row.Record.Status]++
 		if row.Method != "" {
 			methods[row.Method]++
 		}
+		if row.Record.TimeOut != nil {
+			checkedOut++
+		}
+
+		cls := strings.TrimSpace(row.Class)
+		if cls == "" {
+			cls = "Unassigned"
+		}
+		cv := classMap[cls]
+		if cv == nil {
+			cv = &todayClassView{Class: cls}
+			classMap[cls] = cv
+		}
+		cv.Total++
+		switch row.Record.Status {
+		case attendance.OnTime:
+			cv.OnTime++
+		case attendance.Late:
+			cv.Late++
+		case attendance.Excused:
+			cv.Excused++
+		case attendance.Absent:
+			cv.Absent++
+		case attendance.NotCheckedIn:
+			cv.NotCheckedIn++
+		}
+
+		rv := recordView{row.StaffID, row.Code, row.Name, row.Class, row.Record.Status,
+			store.ClockText(row.Record.TimeIn), store.ClockText(row.Record.TimeOut), row.Method, row.Record.Edited, row.ClockWarning}
+
+		if row.Record.Status == attendance.NotCheckedIn {
+			notCheckedIn = append(notCheckedIn, rv)
+		}
+		if row.Record.Status == attendance.Late {
+			minLate := 0
+			if row.Record.TimeIn != nil && *row.Record.TimeIn > rules.LateAfter {
+				minLate = int(*row.Record.TimeIn - rules.LateAfter)
+				lateMinSum += minLate
+				lateMinCount++
+			}
+			lateRows = append(lateRows, todayLateView{recordView: rv, LateMinutes: minLate})
+		}
+		if row.ClockWarning {
+			clockWarnings = append(clockWarnings, rv)
+		}
 	}
+
+	slices.SortFunc(lateRows, func(a, b todayLateView) int {
+		if a.LateMinutes != b.LateMinutes {
+			return b.LateMinutes - a.LateMinutes
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+
+	classes := make([]todayClassView, 0, len(classMap))
+	for _, cv := range classMap {
+		cv.CheckedIn = cv.OnTime + cv.Late
+		if cv.Total > 0 {
+			cv.Rate = round1(float64(cv.CheckedIn+cv.Excused) * 100 / float64(cv.Total))
+		}
+		classes = append(classes, *cv)
+	}
+	slices.SortFunc(classes, func(a, b todayClassView) int {
+		needA := a.NotCheckedIn + a.Late
+		needB := b.NotCheckedIn + b.Late
+		if needA != needB {
+			return needB - needA
+		}
+		return strings.Compare(a.Class, b.Class)
+	})
+
+	checkedIn := totals[attendance.OnTime] + totals[attendance.Late]
+	attendanceRate := 0.0
+	if len(rows) > 0 {
+		attendanceRate = round1(float64(checkedIn+totals[attendance.Excused]) * 100 / float64(len(rows)))
+	}
+	punctualityRate := 0.0
+	if checkedIn > 0 {
+		punctualityRate = round1(float64(totals[attendance.OnTime]) * 100 / float64(checkedIn))
+	}
+	avgLateMinutes := 0.0
+	if lateMinCount > 0 {
+		avgLateMinutes = round1(float64(lateMinSum) / float64(lateMinCount))
+	}
+
 	unmatched, err := s.store.CountUnmatched(r.Context(), group, date)
 	if err != nil {
 		failStore(w, err)
@@ -118,15 +242,64 @@ func (s *server) today(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	active := slices.DeleteFunc(all, func(v screenView) bool { return v.Revoked })
-	writeJSON(w, 200, map[string]any{"date": date, "registered": len(rows), "totals": totals,
-		"methods": methods, "unmatched": unmatched, "screens": active})
+
+	events, err := s.store.RecentEvents(r.Context(), group, date, 15)
+	if err != nil {
+		failStore(w, err)
+		return
+	}
+	recent := make([]todayRecentView, 0, len(events))
+	for _, e := range events {
+		var sid int64
+		if e.StaffID != nil {
+			sid = *e.StaffID
+		}
+		recent = append(recent, todayRecentView{
+			StaffID:   sid,
+			Name:      e.Name,
+			Method:    e.Method,
+			Time:      attendance.ClockOf(e.CapturedAt, rules.Location).String(),
+			Direction: attendance.Direction(e.CapturedAt, rules),
+		})
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"date":       date,
+		"registered": len(rows),
+		"totals":     totals,
+		"methods":    methods,
+		"unmatched":  unmatched,
+		"screens":    active,
+		"schedule": map[string]any{
+			"name":         grp.Settings.ScheduleName,
+			"opens":        grp.Settings.Opens,
+			"lateAfter":    rules.LateAfter.String(),
+			"checkoutFrom": rules.CheckoutFrom.String(),
+			"timezone":     rules.Location.String(),
+			"now":          s.opts.Now().In(rules.Location).Format("15:04"),
+		},
+		"summary": map[string]any{
+			"checkedIn":       checkedIn,
+			"checkedOut":      checkedOut,
+			"attendanceRate":  attendanceRate,
+			"punctualityRate": punctualityRate,
+			"avgLateMinutes":  avgLateMinutes,
+		},
+		"classes": classes,
+		"attention": map[string]any{
+			"notCheckedIn":  notCheckedIn,
+			"late":          lateRows,
+			"clockWarnings": clockWarnings,
+		},
+		"recent": recent,
+	})
 }
 
 type recordView struct {
 	StaffID      int64             `json:"staffId"`
 	Code         string            `json:"code"`
 	Name         string            `json:"name"`
-	Section      string            `json:"section"`
+	Class        string            `json:"class"`
 	Status       attendance.Status `json:"status"`
 	TimeIn       string            `json:"timeIn"`
 	TimeOut      string            `json:"timeOut"`
@@ -155,7 +328,7 @@ func (s *server) records(w http.ResponseWriter, r *http.Request) {
 		if search != "" && !strings.Contains(strings.ToLower(row.Code+" "+row.Name), search) {
 			continue
 		}
-		matched = append(matched, recordView{row.StaffID, row.Code, row.Name, row.Section, row.Record.Status,
+		matched = append(matched, recordView{row.StaffID, row.Code, row.Name, row.Class, row.Record.Status,
 			store.ClockText(row.Record.TimeIn), store.ClockText(row.Record.TimeOut), row.Method, row.Record.Edited, row.ClockWarning})
 	}
 	limit, offset := page(r)
@@ -258,27 +431,27 @@ func (s *server) listStaff(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) createStaff(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		GroupID    int64  `json:"groupId"`
-		Code       string `json:"code"`
-		Name       string `json:"name"`
-		Section    string `json:"section"`
-		CardNumber string `json:"cardNumber"`
+		GroupID  int64  `json:"groupId"`
+		Code     string `json:"code"`
+		Name     string `json:"name"`
+		Class    string `json:"class"`
+		CardCode string `json:"cardCode"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	code, ok1 := text(in.Code, 1, 64)
 	name, ok2 := text(in.Name, 1, 120)
-	section, ok3 := text(in.Section, 0, 80)
-	card, ok4 := text(in.CardNumber, 0, 64)
+	class, ok3 := text(in.Class, 0, 80)
+	cardCode, ok4 := text(in.CardCode, 1, 64)
 	if !ok1 || !ok2 || !ok3 || !ok4 {
-		fail(w, 400, "Give a staff ID and a name that are not too long.")
+		fail(w, 400, "Give an ID, name and card code that are not too long.")
 		return
 	}
 	if _, ok := s.groupByID(w, r, in.GroupID); !ok {
 		return
 	}
-	id, err := s.store.CreateStaff(r.Context(), store.Staff{GroupID: in.GroupID, Code: code, Name: name, Section: section, CardNumber: card})
+	id, err := s.store.CreateStaff(r.Context(), store.Staff{GroupID: in.GroupID, Code: code, Name: name, Class: class, CardCode: cardCode})
 	if err != nil {
 		failStore(w, err)
 		return
@@ -294,7 +467,7 @@ func (s *server) updateStaff(w http.ResponseWriter, r *http.Request) {
 	for _, field := range []struct {
 		value    *string
 		min, max int
-	}{{patch.Name, 1, 120}, {patch.Section, 0, 80}, {patch.CardNumber, 0, 64}} {
+	}{{patch.Name, 1, 120}, {patch.Class, 0, 80}, {patch.CardCode, 1, 64}} {
 		if field.value == nil {
 			continue
 		}
@@ -314,6 +487,145 @@ func (s *server) updateStaff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateStaff(r.Context(), person.ID, patch); err != nil {
+		failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type faceTemplate struct {
+	Version    int         `json:"version"`
+	Model      string      `json:"model"`
+	Dim        int         `json:"dim"`
+	Embeddings [][]float64 `json:"embeddings"`
+}
+
+// faceUpload is what the People page sends. Only the template is stored as face data.
+type faceUpload struct {
+	Consent bool `json:"consent"`
+	faceTemplate
+}
+
+func decodeStrict(raw []byte, into any) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(into) == nil
+}
+
+func parseFaceTemplate(raw []byte) (faceTemplate, bool) {
+	var tmpl faceTemplate
+	if !decodeStrict(raw, &tmpl) {
+		return tmpl, false
+	}
+	return tmpl, tmpl.valid()
+}
+
+func (tmpl faceTemplate) valid() bool {
+	if tmpl.Version != 1 || tmpl.Model != "sface-2021dec" || tmpl.Dim != 128 || len(tmpl.Embeddings) < 1 || len(tmpl.Embeddings) > 8 {
+		return false
+	}
+	for _, emb := range tmpl.Embeddings {
+		if len(emb) != 128 {
+			return false
+		}
+		var sum float64
+		for _, v := range emb {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return false
+			}
+			sum += v * v
+		}
+		norm := math.Sqrt(sum)
+		if norm < 0.5 || norm > 1.5 {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *server) saveFaceData(w http.ResponseWriter, r *http.Request) {
+	person, err := s.store.StaffByID(r.Context(), pathID(r))
+	if err != nil {
+		failStore(w, err)
+		return
+	}
+	if !s.allow(w, r, person.GroupID) {
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxFaceData))
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		fail(w, 413, "Face data must be 64 KB or smaller.")
+		return
+	}
+	if err != nil {
+		fail(w, 400, "Face data could not be read.")
+		return
+	}
+	if len(data) == 0 {
+		fail(w, 400, "Face data is empty.")
+		return
+	}
+	var upload faceUpload
+	if !decodeStrict(data, &upload) || !upload.valid() {
+		fail(w, 400, "Invalid face template data. Capture face data using the guided camera flow.")
+		return
+	}
+	if !upload.Consent {
+		fail(w, 400, noConsent)
+		return
+	}
+	canonical, err := json.Marshal(upload.faceTemplate)
+	if err != nil {
+		fail(w, 400, "Invalid face template data.")
+		return
+	}
+	if err := s.store.SaveFaceData(r.Context(), person.ID, canonical, currentUser(r).Username, s.opts.Now()); err != nil {
+		failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+const noConsent = "Tick that the person has consented before saving or using their face data."
+
+// confirmFaceConsent records consent for face data that was saved without a record of it.
+func (s *server) confirmFaceConsent(w http.ResponseWriter, r *http.Request) {
+	person, err := s.store.StaffByID(r.Context(), pathID(r))
+	if err != nil {
+		failStore(w, err)
+		return
+	}
+	if !s.allow(w, r, person.GroupID) {
+		return
+	}
+	var in struct {
+		Consent bool `json:"consent"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !in.Consent {
+		fail(w, 400, noConsent)
+		return
+	}
+	if err := s.store.ConfirmFaceConsent(r.Context(), person.ID, currentUser(r).Username, s.opts.Now()); err != nil {
+		failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) deleteFaceData(w http.ResponseWriter, r *http.Request) {
+	person, err := s.store.StaffByID(r.Context(), pathID(r))
+	if err != nil {
+		failStore(w, err)
+		return
+	}
+	if !s.allow(w, r, person.GroupID) {
+		return
+	}
+	if err := s.store.DeleteFaceData(r.Context(), person.ID); err != nil {
 		failStore(w, err)
 		return
 	}

@@ -7,9 +7,67 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test"
+    "test": "node --test",
+    "dist": "electron-builder"
   },
   "devDependencies": {
-    "electron": "45.5.0"
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0"
+  },
+  "description": "Desktop check-in app for the Maitreyawira Attendance System. Co-developed with Webtinous · by Continous Group.",
+  "build": {
+    "appId": "com.maitreyawira.attendance",
+    "productName": "Maitreyawira Attendance System",
+    "copyright": "© 2025 Maitreyawira Innovation Technology Club",
+    "artifactName": "MAS-Attendance-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "shell.js",
+      "route.js",
+      "config.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web"
+      }
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.business",
+      "identity": null,
+      "extendInfo": {
+        "NSCameraUsageDescription": "The camera is used for face check-in. Camera frames stay on this computer."
+      }
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "MAS Attendance"
+    }
   }
 }

@@ -6,12 +6,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -27,11 +25,12 @@ import (
 
 const usage = `usage:
   server serve
-  server create-user -username NAME -role admin|approver   (reads MAS_PASSWORD and optional MAS_PIN)
+  server create-user -username NAME                       (whole admin; reads MAS_PASSWORD)
   server admin-key -username NAME -out FILE                (new manual admin password for a whole admin)
   server seed-demo -timezone Area/City -out FILE           (development data only)
 
-settings (environment): MAS_DATABASE_URL (required), MAS_ADDR, MAS_WEB_DIR, MAS_ALLOW_REMOTE`
+settings (environment): MAS_DATABASE_URL (required), MAS_ADDR, MAS_WEB_DIR, MAS_ALLOW_REMOTE,
+  MAS_SECURE_COOKIES=1 (when an HTTPS proxy is in front)`
 
 func checkListenAddress(addr string, allowRemote bool) error {
 	host, _, err := net.SplitHostPort(addr)
@@ -87,17 +86,17 @@ func run(ctx context.Context, command string, args []string) error {
 		return serve(ctx, st)
 	case "create-user":
 		username := flags.String("username", "", "sign-in name")
-		role := flags.String("role", "admin", "admin or approver")
 		if err := flags.Parse(args); err != nil {
 			return err
 		}
-		// Secrets come from the environment so they do not appear in the process list.
-		master, err := httpapi.CreateUser(ctx, st, 12, httpapi.NewUser{Username: *username, Role: *role,
-			Password: os.Getenv("MAS_PASSWORD"), PIN: os.Getenv("MAS_PIN")})
+		// The password comes from the environment so it does not appear in the process list.
+		// Screen admins are made in the admin panel. Approvers are no longer used (D-046).
+		master, err := httpapi.CreateUser(ctx, st, 12, httpapi.NewUser{Username: *username, Role: "admin",
+			Password: os.Getenv("MAS_PASSWORD")})
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Created %s %q.\n", *role, *username)
+		fmt.Printf("Created whole admin %q.\n", *username)
 		if master != "" {
 			fmt.Println("Manual admin password (shown only once): " + master)
 		}
@@ -135,14 +134,34 @@ func run(ctx context.Context, command string, args []string) error {
 	}
 }
 
+// serverOptions reads the web server's settings.
+func serverOptions(getenv func(string) string) (httpapi.Options, error) {
+	opts := httpapi.Options{WebDir: getenv("MAS_WEB_DIR")}
+	if opts.WebDir == "" {
+		opts.WebDir = "../web/dist"
+	}
+	switch getenv("MAS_SECURE_COOKIES") {
+	case "", "0":
+	case "1":
+		opts.SecureCookies = true
+	default:
+		return opts, errors.New("MAS_SECURE_COOKIES must be 1 or 0")
+	}
+	return opts, nil
+}
+
 func serve(ctx context.Context, st *store.Store) error {
 	addr := env("MAS_ADDR", "127.0.0.1:8080")
 	if err := checkListenAddress(addr, os.Getenv("MAS_ALLOW_REMOTE") == "1"); err != nil {
 		return err
 	}
+	opts, err := serverOptions(os.Getenv)
+	if err != nil {
+		return err
+	}
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.New(st, httpapi.Options{WebDir: env("MAS_WEB_DIR", "../web/dist")}),
+		Handler:           httpapi.New(st, opts),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -183,14 +202,7 @@ func seedDemo(ctx context.Context, st *store.Store, zone, out string) error {
 	if len(groups) > 1 || first.People > 0 {
 		return errors.New("the database already has data; sample data is only added to an empty one")
 	}
-	pinNumber, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-	if err != nil {
-		return err
-	}
-	adminPassword, approverPassword, pin := random(18), random(18), fmt.Sprintf("%06d", pinNumber)
-	raw := make([]byte, 32)
-	rand.Read(raw)
-	screenKey := hex.EncodeToString(raw)
+	adminPassword := random(18)
 
 	if err := st.SaveTimezone(ctx, zone); err != nil {
 		return err
@@ -203,25 +215,14 @@ func seedDemo(ctx context.Context, st *store.Store, zone, out string) error {
 	lines := []string{
 		"DEVELOPMENT ONLY. Generated sign-in details for sample data. Do not share or commit.",
 		"admin username: admin", "admin password: " + adminPassword, "manual admin password (admin): " + master,
-		"approver username: approver", "approver password: " + approverPassword, "approver PIN: " + pin,
-		"manual screen key (" + first.Name + "): " + screenKey,
-		"sample card numbers: 1000001 to 1000009 (Sample Person 010 has no card)",
+		"sample card codes: 1000001 to 1000010",
 	}
 	if err := os.WriteFile(out, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return err
 	}
-	if _, err := httpapi.CreateUser(ctx, st, 12, httpapi.NewUser{Username: "approver", Role: "approver", Password: approverPassword, PIN: pin}); err != nil {
-		return err
-	}
-	if err := st.SetGroupKey(ctx, first.ID, "manual", httpapi.Digest(screenKey), nil); err != nil {
-		return err
-	}
 	for i := 1; i <= 10; i++ {
 		person := store.Staff{GroupID: first.ID, Code: fmt.Sprintf("S-%03d", i), Name: fmt.Sprintf("Sample Person %03d", i),
-			Section: []string{"Section A", "Section B"}[i%2]}
-		if i < 10 {
-			person.CardNumber = fmt.Sprintf("%d", 1000000+i)
-		}
+			Class: []string{"Class A", "Class B"}[i%2], CardCode: fmt.Sprintf("%d", 1000000+i)}
 		if _, err := st.CreateStaff(ctx, person); err != nil {
 			return err
 		}

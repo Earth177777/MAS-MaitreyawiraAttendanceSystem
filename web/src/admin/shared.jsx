@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, clockTime } from '../lib/api.js'
+import Icon from '../ui/Icon.jsx'
+import { BTN_SMALL, DIALOG, ERROR, ICON_BTN, SMALL } from '../ui/styles.js'
 
 // Loads one admin address, and sends the user to sign-in when the session has ended.
 export function useLoad(path, onSignedOut) {
@@ -25,32 +27,28 @@ export function useLoad(path, onSignedOut) {
 
 export function Heading({ title, children, actions }) {
   return (
-    <div className="heading">
-      <div><h1>{title}</h1><p>{children}</p></div>
-      {actions && <div className="row wrap">{actions}</div>}
+    <div className="flex justify-between items-end flex-wrap gap-4">
+      <div>
+        <h1 className="text-[26px] font-semibold leading-[1.2] tracking-[-0.02em] text-ink">{title}</h1>
+        <p className="mt-1 text-sm text-muted">{children}</p>
+      </div>
+      {actions && <div className="flex items-center flex-wrap gap-2.5">{actions}</div>}
     </div>
   )
 }
 
 export function LoadState({ load }) {
   if (load.error) {
-    return <p className="error" role="alert">{load.error} <button type="button" className="button small" onClick={load.reload}>Try again</button></p>
+    return (
+      <p className={ERROR} role="alert">
+        {load.error} <button type="button" className={BTN_SMALL} onClick={load.reload}>Try again</button>
+      </p>
+    )
   }
-  return load.loading && !load.data ? <p role="status">Loading…</p> : null
+  return load.loading && !load.data ? <p className={SMALL} role="status">Loading…</p> : null
 }
 
 export const screenStatus = (screen) => (screen.lastSeen ? `Not updated since ${clockTime(screen.lastSeen)}` : 'Not connected yet')
-
-export function Pager({ total, offset, limit, onChange }) {
-  if (total <= limit) return <small>{total} shown</small>
-  return (
-    <div className="row">
-      <button type="button" className="button small" disabled={offset === 0} onClick={() => onChange(offset - limit)}>Previous</button>
-      <small>{offset + 1} to {Math.min(offset + limit, total)} of {total}</small>
-      <button type="button" className="button small" disabled={offset + limit >= total} onClick={() => onChange(offset + limit)}>Next</button>
-    </div>
-  )
-}
 
 export function Dialog({ title, onClose, children }) {
   const dialog = useRef(null)
@@ -58,9 +56,16 @@ export function Dialog({ title, onClose, children }) {
     if (!dialog.current.open) dialog.current.showModal()
   }, [])
   return (
-    <dialog ref={dialog} onClose={onClose} aria-label={title}>
-      <h2>{title}</h2>
-      {children}
+    <dialog ref={dialog} className={DIALOG} onClose={(e) => e.target === e.currentTarget && onClose()} aria-label={title}>
+      <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-line bg-panel">
+        <h2 className="text-base font-semibold text-ink">{title}</h2>
+        <button type="button" className={`${ICON_BTN} !w-8 !min-h-[32px] !border-transparent !shadow-none`} aria-label="Close" onClick={onClose}>
+          <Icon name="close" size={18} />
+        </button>
+      </div>
+      <div className="p-6 overflow-y-auto max-h-[calc(100dvh-110px)]">
+        {children}
+      </div>
     </dialog>
   )
 }

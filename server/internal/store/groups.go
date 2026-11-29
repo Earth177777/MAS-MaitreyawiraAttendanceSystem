@@ -25,14 +25,14 @@ var DefaultSettings = Settings{"Work day", "06:00", "07:30", "16:00", true, true
 type Group struct {
 	ID        int64    `json:"id"`
 	Name      string   `json:"name"`
-	KeyType   string   `json:"keyType"`
+	HasKey    bool     `json:"hasKey"`
 	Settings  Settings `json:"settings"`
 	People    int      `json:"people"`
 	Computers int      `json:"computers"`
 	Banners   int      `json:"banners"`
 }
 
-const groupColumns = "g.id, g.name, g.key_type, g.schedule_name, g.opens, g.late_after, g.checkout_from, g.show_face, " +
+const groupColumns = "g.id, g.name, EXISTS (SELECT 1 FROM group_keys k WHERE k.group_id = g.id AND k.revoked_at IS NULL), g.schedule_name, g.opens, g.late_after, g.checkout_from, g.show_face, " +
 	"g.allow_card, g.allow_manual, g.idle_seconds, " +
 	"(SELECT count(*) FROM staff s WHERE s.group_id = g.id AND s.active), " +
 	"(SELECT count(*) FROM devices d WHERE d.group_id = g.id AND d.revoked_at IS NULL), " +
@@ -41,7 +41,7 @@ const groupColumns = "g.id, g.name, g.key_type, g.schedule_name, g.opens, g.late
 func scanGroup(row pgx.Row) (Group, error) {
 	var g Group
 	s := &g.Settings
-	err := row.Scan(&g.ID, &g.Name, &g.KeyType, &s.ScheduleName, &s.Opens, &s.LateAfter, &s.CheckoutFrom, &s.ShowFace,
+	err := row.Scan(&g.ID, &g.Name, &g.HasKey, &s.ScheduleName, &s.Opens, &s.LateAfter, &s.CheckoutFrom, &s.ShowFace,
 		&s.AllowCard, &s.AllowManual, &s.IdleSeconds, &g.People, &g.Computers, &g.Banners)
 	return g, translate(err)
 }
@@ -85,10 +85,42 @@ func (s *Store) UpdateGroup(ctx context.Context, id int64, name string, c Settin
 	return translate(err)
 }
 
-// SetGroupKey replaces a group's key. Computers already connected stay connected.
-func (s *Store) SetGroupKey(ctx context.Context, id int64, keyType string, keyHash, totpSecret []byte) error {
-	tag, err := s.db.Exec(ctx, "UPDATE screen_groups SET key_type=$2, key_hash=$3, totp_secret=$4, totp_last_step=0, "+
-		"totp_failures=0, totp_locked_until=NULL WHERE id = $1", id, keyType, keyHash, totpSecret)
+// GroupKey is one TOTP authenticator key belonging to a screen group.
+type GroupKey struct {
+	ID         int64      `json:"id"`
+	Label      string     `json:"label"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt"`
+	Revoked    bool       `json:"revoked"`
+}
+
+// AddGroupKey adds an active password-app key for a group without affecting existing keys or connected computers.
+func (s *Store) AddGroupKey(ctx context.Context, groupID int64, label string, totpSecret []byte) (id int64, err error) {
+	err = s.db.QueryRow(ctx, "INSERT INTO group_keys (group_id, label, totp_secret) "+
+		"SELECT id, $2, $3 FROM screen_groups WHERE id = $1 RETURNING id", groupID, label, totpSecret).Scan(&id)
+	return id, translate(err)
+}
+
+// ListGroupKeys returns a group's keys (active first, then revoked) without exposing TOTP secrets.
+func (s *Store) ListGroupKeys(ctx context.Context, groupID int64) ([]GroupKey, error) {
+	rows, err := s.db.Query(ctx, "SELECT id, label, created_at, last_used_at, revoked_at IS NOT NULL "+
+		"FROM group_keys WHERE group_id = $1 ORDER BY revoked_at IS NOT NULL, id DESC", groupID)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (k GroupKey, err error) {
+		err = row.Scan(&k.ID, &k.Label, &k.CreatedAt, &k.LastUsedAt, &k.Revoked)
+		return k, err
+	})
+	if list == nil {
+		list = []GroupKey{}
+	}
+	return list, err
+}
+
+// RevokeGroupKey disables one group key so it can no longer connect new computers.
+func (s *Store) RevokeGroupKey(ctx context.Context, groupID, keyID int64, now time.Time) error {
+	tag, err := s.db.Exec(ctx, "UPDATE group_keys SET revoked_at = coalesce(revoked_at, $3) WHERE id = $1 AND group_id = $2", keyID, groupID, now)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
@@ -118,38 +150,25 @@ func addComputer(ctx context.Context, tx pgx.Tx, groupID int64, tokenHash []byte
 	return id, err
 }
 
-// ConnectByKey connects a computer using a group's manual key.
-func (s *Store) ConnectByKey(ctx context.Context, keyHash, tokenHash []byte, now time.Time) (c Connected, err error) {
-	err = s.inTx(ctx, func(tx pgx.Tx) error {
-		var group int64
-		err := tx.QueryRow(ctx, "SELECT id, name FROM screen_groups WHERE key_type = 'manual' AND key_hash = $1 FOR UPDATE", keyHash).
-			Scan(&group, &c.Screen)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrWrongSecret
-		}
-		if err != nil {
-			return err
-		}
-		c.ComputerID, err = addComputer(ctx, tx, group, tokenHash, now)
-		return err
-	})
-	return c, err
+type activeGroupKey struct {
+	id       int64
+	secret   []byte
+	lastStep int64
 }
 
-// ConnectByCode checks a password-app code for the named group. The group is locked while
-// checking, so codes sent together cannot pass the limit of wrong tries, and one code
-// cannot connect two computers.
+// ConnectByCode checks a password-app code against all active keys for the named group. The group
+// is locked while checking, so codes sent together cannot pass the limit of wrong tries, and one
+// code cannot connect two computers.
 func (s *Store) ConnectByCode(ctx context.Context, name string, now time.Time, tokenHash []byte,
 	verify func(secret []byte, lastStep int64) (int64, bool)) (c Connected, err error) {
 	var verdict error
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
-		var group, lastStep int64
-		var secret []byte
+		var group int64
 		var failures int
 		var lockedUntil *time.Time
-		err := tx.QueryRow(ctx, "SELECT id, name, totp_secret, totp_last_step, totp_failures, totp_locked_until FROM screen_groups "+
-			"WHERE lower(name) = lower($1) AND key_type = 'rotating' FOR UPDATE", name).
-			Scan(&group, &c.Screen, &secret, &lastStep, &failures, &lockedUntil)
+		err := tx.QueryRow(ctx, "SELECT id, name, totp_failures, totp_locked_until FROM screen_groups "+
+			"WHERE lower(name) = lower($1) FOR UPDATE", name).
+			Scan(&group, &c.Screen, &failures, &lockedUntil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			verdict = ErrWrongSecret
 			return nil
@@ -161,21 +180,43 @@ func (s *Store) ConnectByCode(ctx context.Context, name string, now time.Time, t
 			verdict = ErrLocked
 			return nil
 		}
-		step, ok := verify(secret, lastStep)
-		if !ok {
+		keyRows, err := tx.Query(ctx, "SELECT id, totp_secret, totp_last_step FROM group_keys "+
+			"WHERE group_id = $1 AND revoked_at IS NULL ORDER BY id FOR UPDATE", group)
+		if err != nil {
+			return err
+		}
+		keys, err := pgx.CollectRows(keyRows, func(row pgx.CollectableRow) (k activeGroupKey, err error) {
+			err = row.Scan(&k.id, &k.secret, &k.lastStep)
+			return k, err
+		})
+		if err != nil {
+			return err
+		}
+		if len(keys) == 0 {
 			verdict = ErrWrongSecret
-			failures, lockedUntil = failures+1, nil
-			if failures >= maxFailures {
-				until := now.Add(lockFor)
-				failures, lockedUntil = 0, &until
+			return nil
+		}
+		for _, k := range keys {
+			step, ok := verify(k.secret, k.lastStep)
+			if !ok {
+				continue
 			}
-			_, err = tx.Exec(ctx, "UPDATE screen_groups SET totp_failures = $1, totp_locked_until = $2 WHERE id = $3", failures, lockedUntil, group)
+			if _, err := tx.Exec(ctx, "UPDATE group_keys SET totp_last_step = $1, last_used_at = $2 WHERE id = $3", step, now, k.id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE screen_groups SET totp_failures = 0, totp_locked_until = NULL WHERE id = $1", group); err != nil {
+				return err
+			}
+			c.ComputerID, err = addComputer(ctx, tx, group, tokenHash, now)
 			return err
 		}
-		if _, err := tx.Exec(ctx, "UPDATE screen_groups SET totp_last_step = $1, totp_failures = 0, totp_locked_until = NULL WHERE id = $2", step, group); err != nil {
-			return err
+		verdict = ErrWrongSecret
+		failures, lockedUntil = failures+1, nil
+		if failures >= maxFailures {
+			until := now.Add(lockFor)
+			failures, lockedUntil = 0, &until
 		}
-		c.ComputerID, err = addComputer(ctx, tx, group, tokenHash, now)
+		_, err = tx.Exec(ctx, "UPDATE screen_groups SET totp_failures = $1, totp_locked_until = $2 WHERE id = $3", failures, lockedUntil, group)
 		return err
 	})
 	if err == nil {

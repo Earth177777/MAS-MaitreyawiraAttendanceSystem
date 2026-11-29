@@ -17,4 +17,4 @@ export MAS_DATABASE_URL="$MAS_TEST_DATABASE_URL&search_path=$SCHEMA"
 
 cd "$ROOT/desktop"
 MAS_SERVER_BINARY="$WORK/mas-server" MAS_SMOKE_CREDENTIALS="$WORK/credentials.txt" \
-  MAS_SMOKE_EVIDENCE="$ROOT/WebtinousQA/evidence" ./node_modules/.bin/electron smoke/smoke.mjs
+  MAS_SMOKE_EVIDENCE="$ROOT/webtinousQA/evidence" ./node_modules/.bin/electron smoke/smoke.mjs

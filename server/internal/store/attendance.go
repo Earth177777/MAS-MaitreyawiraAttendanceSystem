@@ -140,7 +140,7 @@ type DayRow struct {
 	StaffID      int64
 	Code         string
 	Name         string
-	Section      string
+	Class        string
 	Record       attendance.Record
 	Method       string // how the time in was captured: card, manual, admin or empty
 	ClockWarning bool
@@ -154,7 +154,7 @@ type queryer interface {
 // dayRows builds the records for a date. With ids set, only those people are returned.
 func dayRows(ctx context.Context, q queryer, group int64, date string, rules attendance.DayRules, ids []int64) ([]DayRow, error) {
 	// Removed staff stay visible on days where they have events or an admin value.
-	people, err := q.Query(ctx, "SELECT s.id, s.staff_code, s.name, s.section, o.status, o.time_in, o.time_out "+
+	people, err := q.Query(ctx, "SELECT s.id, s.staff_code, s.name, s.class, o.status, o.time_in, o.time_out "+
 		"FROM staff s LEFT JOIN record_overrides o ON o.staff_id = s.id AND o.work_date = $1 "+
 		"WHERE (s.active OR o.staff_id IS NOT NULL OR EXISTS (SELECT 1 FROM checkin_events e "+
 		"WHERE e.staff_id = s.id AND e.work_date = $1)) AND ($2::bigint[] IS NULL OR s.id = ANY($2)) AND s.group_id = $3 "+
@@ -168,7 +168,7 @@ func dayRows(ctx context.Context, q queryer, group int64, date string, rules att
 	for people.Next() {
 		var row DayRow
 		var status, timeIn, timeOut *string
-		if err := people.Scan(&row.StaffID, &row.Code, &row.Name, &row.Section, &status, &timeIn, &timeOut); err != nil {
+		if err := people.Scan(&row.StaffID, &row.Code, &row.Name, &row.Class, &status, &timeIn, &timeOut); err != nil {
 			return nil, err
 		}
 		if status != nil {

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import AdminApp from './admin/AdminApp.jsx'
 import CheckinPage from './checkin/CheckinPage.jsx'
+import { parseAdminPath } from './lib/adminRoute.js'
 import NotFound from './pages/NotFound.jsx'
+import Overlays from './ui/Overlays.jsx'
 
-// Keep this list in step with appPages in server/internal/httpapi/server.go.
-const ADMIN_PAGES = ['/admin', '/admin/attendance', '/admin/people', '/admin/settings', '/admin/screens', '/admin/institution']
-
-export default function App() {
+function Pages() {
   const [path, setPath] = useState(window.location.pathname)
 
   useEffect(() => {
@@ -15,13 +14,19 @@ export default function App() {
     return () => window.removeEventListener('popstate', back)
   }, [])
 
-  const go = useCallback((to) => {
-    window.history.pushState(null, '', to)
+  // replace puts right the current address without adding a step to Back.
+  const go = useCallback((to, { replace = false } = {}) => {
+    window.history[replace ? 'replaceState' : 'pushState'](null, '', to)
     setPath(to)
   }, [])
 
   // The app opens on check-in. The admin panel is reached by tapping the logo 8 times.
   if (path === '/' || path === '/checkin') return <CheckinPage go={go} />
-  if (ADMIN_PAGES.includes(path)) return <AdminApp path={path} go={go} />
+  const adminRoute = parseAdminPath(path)
+  if (adminRoute) return <AdminApp path={path} route={adminRoute} go={go} />
   return <NotFound go={go} />
+}
+
+export default function App() {
+  return <><Pages /><Overlays /></>
 }

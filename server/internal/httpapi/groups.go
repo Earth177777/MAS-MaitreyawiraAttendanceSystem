@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"mas/server/internal/attendance"
@@ -24,7 +26,7 @@ func checkSettings(c *store.Settings) string {
 	case errors.Join(err1, err2, err3) != nil || opens > late || late >= out:
 		return "Use times in this order: opens, late after, check-out from."
 	case !c.AllowCard && !c.AllowManual:
-		return "Allow card or manual check-in. Face check-in is not built yet."
+		return "Keep card or manual check-in on, so there is a way in when a face is not recognised."
 	case c.IdleSeconds < 10 || c.IdleSeconds > 600:
 		return "The idle delay must be 10 to 600 seconds."
 	}
@@ -144,38 +146,74 @@ func (s *server) putInstitution(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, in)
 }
 
-// setGroupKey makes a new key for a group. It is shown once.
-func (s *server) setGroupKey(w http.ResponseWriter, r *http.Request) {
+// addGroupKey adds a new password-app key for a group without revoking existing keys.
+// The setup secret is shown once.
+func (s *server) addGroupKey(w http.ResponseWriter, r *http.Request) {
 	group, ok := s.groupByID(w, r, pathID(r))
 	if !ok {
 		return
 	}
 	var in struct {
-		Type string `json:"type"`
+		Label string `json:"label"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	var hash, secret []byte
-	reply := map[string]string{"type": in.Type}
-	switch in.Type {
-	case "rotating":
-		secret = totp.NewSecret()
-		reply["setupKey"] = totp.SetupKey(secret)
-		reply["setupLink"] = totp.SetupURI(issuer, group.Name, secret)
-	case "manual":
-		key := newKey()
-		hash = Digest(key)
-		reply["key"] = key
-	default:
-		fail(w, 400, "Choose a rotating code or a manual key.")
-		return
+	label := ""
+	if strings.TrimSpace(in.Label) != "" {
+		var valid bool
+		label, valid = text(in.Label, 1, 80)
+		if !valid {
+			fail(w, 400, "Keep the key label within 80 characters.")
+			return
+		}
 	}
-	if err := s.store.SetGroupKey(r.Context(), group.ID, in.Type, hash, secret); err != nil {
+	secret := totp.NewSecret()
+	id, err := s.store.AddGroupKey(r.Context(), group.ID, label, secret)
+	if err != nil {
 		failStore(w, err)
 		return
 	}
-	writeJSON(w, 201, reply)
+	account := group.Name
+	if label != "" {
+		account = group.Name + " (" + label + ")"
+	}
+	writeJSON(w, 201, map[string]any{
+		"id":        id,
+		"label":     label,
+		"setupKey":  totp.SetupKey(secret),
+		"setupLink": totp.SetupURI(issuer, account, secret),
+	})
+}
+
+func (s *server) listGroupKeys(w http.ResponseWriter, r *http.Request) {
+	group, ok := s.groupByID(w, r, pathID(r))
+	if !ok {
+		return
+	}
+	rows, err := s.store.ListGroupKeys(r.Context(), group.ID)
+	if err != nil {
+		failStore(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"rows": rows})
+}
+
+func (s *server) revokeGroupKey(w http.ResponseWriter, r *http.Request) {
+	group, ok := s.groupByID(w, r, pathID(r))
+	if !ok {
+		return
+	}
+	keyID, err := strconv.ParseInt(r.PathValue("keyId"), 10, 64)
+	if err != nil || keyID < 1 {
+		fail(w, 404, "That item was not found.")
+		return
+	}
+	if err := s.store.RevokeGroupKey(r.Context(), group.ID, keyID, s.opts.Now()); err != nil {
+		failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) listAccounts(w http.ResponseWriter, r *http.Request) {

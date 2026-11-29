@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import Icon from '../ui/Icon.jsx'
+import Select from '../ui/Select.jsx'
+import { BTN_PRIMARY, ERROR, FIELD, FIELD_LABEL, NOTE } from '../ui/styles.js'
 
-const EMPTY = { staffCode: '', reason: 'Forgot card', approver: '', pin: '' }
+const REASONS = ['Forgot card', 'Face not recognised', 'Card or camera not working', 'Other'].map((r) => ({ value: r, label: r }))
+const EMPTY = { cardCode: '', reason: 'Forgot card' }
 
 export default function ManualView({ online, submit }) {
   const [fields, setFields] = useState(EMPTY)
@@ -17,26 +19,22 @@ export default function ManualView({ online, submit }) {
       await submit(fields)
     } catch (problem) {
       setError(`Not recorded. ${problem.message}`)
-      setFields((current) => ({ ...current, pin: '' }))
       setBusy(false)
     }
   }
 
   return (
-    <form className="stack" onSubmit={send}>
-      <label className="field-label">Staff ID<input className="field" required maxLength={64} autoComplete="off" value={fields.staffCode} onChange={set('staffCode')} /></label>
-      <label className="field-label">Why manual?
-        <select className="field" value={fields.reason} onChange={set('reason')}>
-          <option>Forgot card</option><option>Face not recognised</option><option>Card or camera not working</option><option>Other</option>
-        </select>
-      </label>
-      <div className="two">
-        <label className="field-label">Approver username<input className="field" required autoComplete="off" autoCapitalize="none" value={fields.approver} onChange={set('approver')} /></label>
-        <label className="field-label">Approver PIN<input className="field" required type="password" inputMode="numeric" autoComplete="off" value={fields.pin} onChange={set('pin')} /></label>
+    <form className="flex flex-col gap-4 compact:gap-2.5 pt-1" onSubmit={send}>
+      {/* On short or narrow screens the first two fields share a row, so the whole form stays in view. */}
+      <div className="flex flex-col gap-4 compact:grid compact:grid-cols-2 compact:gap-2.5 compact:items-start">
+      <label className={FIELD_LABEL}>Card code<input className={FIELD} required maxLength={64} autoComplete="off" value={fields.cardCode} onChange={set('cardCode')} /></label>
+      <div className={FIELD_LABEL}>Why manual?
+        <Select label="Why manual?" value={fields.reason} options={REASONS} onChange={(reason) => setFields({ ...fields, reason })} />
       </div>
-      <div className="note"><Icon name="shield" /><span>An approver enters their own PIN. {online ? '' : 'Manual entry needs a connection.'}</span></div>
-      {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary" type="submit" disabled={busy || !online}>{busy ? 'Sending…' : 'Record attendance'}</button>
+      </div>
+      {!online && <p className={NOTE}>Manual entry needs a connection.</p>}
+      {error && <p className={ERROR} role="alert">{error}</p>}
+      <button className={BTN_PRIMARY} type="submit" disabled={busy || !online}>{busy ? 'Sending…' : 'Record attendance'}</button>
     </form>
   )
 }

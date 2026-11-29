@@ -1,13 +1,21 @@
 package httpapi_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -41,8 +49,7 @@ type app struct {
 	admin  *http.Client
 	mu     sync.Mutex
 	now    time.Time
-	main   int    // the first screen group, which every installation has
-	key    string // the first group's manual key, once made
+	main   int // the first screen group, which every installation has
 	st     *store.Store
 	master string // the whole admin's manual admin password
 }
@@ -155,24 +162,18 @@ func (a *app) newGroup(body map[string]any) int {
 	return int(a.want(a.call(a.admin, "POST", "/api/admin/groups", body), 201).body["id"].(float64))
 }
 
-func (a *app) makeKey(group int, kind string) map[string]any {
+func (a *app) makeKey(group int) map[string]any {
 	a.t.Helper()
-	return a.want(a.call(a.admin, "POST", "/api/admin/groups/"+itoa(group)+"/key", map[string]any{"type": kind}), 201).body
+	return a.want(a.call(a.admin, "POST", "/api/admin/groups/"+itoa(group)+"/key", map[string]any{}), 201).body
 }
 
 func (a *app) rotating(group int) []byte {
 	a.t.Helper()
-	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(a.makeKey(group, "rotating")["setupKey"].(string))
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(a.makeKey(group)["setupKey"].(string))
 	if err != nil {
 		a.t.Fatalf("setup key: %v", err)
 	}
 	return secret
-}
-
-// connectKey is a new computer connecting with a group's manual key.
-func (a *app) connectKey(key string) result {
-	a.t.Helper()
-	return a.call(&http.Client{}, "POST", "/api/connect", map[string]any{"key": key})
 }
 
 func (a *app) clock() time.Time { a.mu.Lock(); defer a.mu.Unlock(); return a.now }
@@ -250,15 +251,16 @@ func (a *app) signIn(username, password string) *http.Client {
 // screen connects one more computer to the first group and returns its id and own key.
 func (a *app) screen(string) (int, string) {
 	a.t.Helper()
-	if a.key == "" {
-		a.key = a.makeKey(a.main, "manual")["key"].(string)
-	}
-	return a.computer(a.key)
+	return a.computer(a.main)
 }
 
-func (a *app) computer(groupKey string) (int, string) {
+// computer connects one more computer to a group. It makes a fresh key first, so that
+// several can connect at the same test moment. Computers already connected stay.
+func (a *app) computer(group int) (int, string) {
 	a.t.Helper()
-	r := a.want(a.connectKey(groupKey), 200)
+	secret := a.rotating(group)
+	name := a.group(group)["name"].(string)
+	r := a.want(a.call(&http.Client{}, "POST", "/api/connect", map[string]any{"name": name, "code": totp.Code(secret, a.clock())}), 200)
 	return int(r.body["computerId"].(float64)), r.body["token"].(string)
 }
 
@@ -269,7 +271,10 @@ func (a *app) person(code, name, card string) int {
 
 func (a *app) personIn(group int, code, name, card string) int {
 	a.t.Helper()
-	r := a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": group, "code": code, "name": name, "section": "Sample section", "cardNumber": card}), 201)
+	if card == "" {
+		card = "card-" + code
+	}
+	r := a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": group, "code": code, "name": name, "class": "Sample class", "cardCode": card}), 201)
 	return int(r.body["id"].(float64))
 }
 
@@ -288,10 +293,10 @@ func (a *app) tap(token, id, card, capturedAt string) result {
 	})
 }
 
-func (a *app) manual(token, code, pin, reason, capturedAt string) result {
+func (a *app) manual(token, cardCode, reason, capturedAt string) result {
 	a.t.Helper()
 	return a.kiosk(token, "POST", "/api/kiosk/events", map[string]any{
-		"id": newID(), "method": "manual", "staffCode": code, "approver": "guard", "pin": pin,
+		"id": newID(), "method": "manual", "cardCode": cardCode,
 		"reason": reason, "capturedAt": capturedAt, "sentAt": a.stamp(),
 	})
 }
@@ -408,24 +413,26 @@ func TestUnknownCardIsKeptAsUnmatched(t *testing.T) {
 	}
 }
 
-func TestWrongApproverPINIsRefusedThenLocked(t *testing.T) {
+// Manual entry needs the card code and a reason. No approver takes part.
+func TestManualEntryNeedsNoApprover(t *testing.T) {
 	a := newApp(t)
 	a.person("S-1", "Sample One", "1001")
 	_, token := a.screen("Front")
-	for range 5 {
-		a.want(a.manual(token, "S-1", "000000", "Forgot card", a.stamp()), 403)
-	}
-	a.want(a.manual(token, "S-1", approverPIN, "Forgot card", a.stamp()), 429)
-	expect(t, a.record("S-1"), map[string]any{"status": "not_checked_in"})
+	a.want(a.kiosk(token, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "manual", "cardCode": "1001", "approver": "guard", "pin": "123456",
+		"reason": "Forgot card", "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 400) // the old fields are no longer part of a check-in
+	expect(t, a.want(a.manual(token, "1001", "Forgot card", a.stamp()), 200).body, map[string]any{"outcome": "recorded", "name": "Sample One"})
+	expect(t, a.record("S-1"), map[string]any{"status": "on_time", "method": "manual"})
 }
 
 func TestManualCheckInNeedsReasonAndCurrentTime(t *testing.T) {
 	a := newApp(t)
-	a.person("S-1", "Sample One", "")
+	a.person("S-1", "Sample One", "1001")
 	_, token := a.screen("Front")
-	a.want(a.manual(token, "S-1", approverPIN, "  ", a.stamp()), 400)
-	a.want(a.manual(token, "S-1", approverPIN, "Forgot card", a.clock().Add(-time.Hour).Format(time.RFC3339)), 400)
-	r := a.want(a.manual(token, "S-1", approverPIN, "Forgot card", a.stamp()), 200)
+	a.want(a.manual(token, "1001", "  ", a.stamp()), 400)
+	a.want(a.manual(token, "1001", "Forgot card", a.clock().Add(-time.Hour).Format(time.RFC3339)), 400)
+	r := a.want(a.manual(token, "1001", "Forgot card", a.stamp()), 200)
 	expect(t, r.body, map[string]any{"outcome": "recorded"})
 	expect(t, a.record("S-1"), map[string]any{"status": "on_time", "method": "manual"})
 }
@@ -516,13 +523,406 @@ func TestRecordsArePagedAndFiltered(t *testing.T) {
 
 func TestDuplicateStaffCodeOrCardIsRefused(t *testing.T) {
 	a := newApp(t)
-	a.person("S-1", "Sample One", "1001")
-	a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-1", "name": "Other"}), 409)
-	a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-2", "name": "Other", "cardNumber": "1001"}), 409)
+	id := a.person("S-1", "Sample One", "1001")
+	a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-1", "name": "Other", "cardCode": "1002"}), 409)
+	a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-2", "name": "Other", "cardCode": "1001"}), 409)
+	a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-2", "name": "Other"}), 400)
+	a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-2", "name": "Other", "cardCode": "   "}), 400)
+	a.want(a.call(a.admin, "PATCH", "/api/admin/staff/"+itoa(id), map[string]any{"cardCode": ""}), 400)
+	a.want(a.call(a.admin, "PATCH", "/api/admin/staff/"+itoa(id), map[string]any{"name": "Sample Renamed", "class": "Class B"}), 204)
 	listed := a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200)
 	if listed.body["total"] != float64(1) {
 		t.Fatalf("a refused person must not be half saved: %s", listed.raw)
 	}
+}
+
+func TestPeopleFieldsCardCodeAndFaceStatus(t *testing.T) {
+	a := newApp(t)
+	id := a.person("S-1", "Sample One", "1001")
+	row := a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200).body["rows"].([]any)[0].(map[string]any)
+	expect(t, row, map[string]any{"code": "S-1", "name": "Sample One", "class": "Sample class", "cardCode": "1001", "hasFace": false})
+
+	if err := a.st.Exec(context.Background(), "INSERT INTO face_data (staff_id, template) VALUES ("+itoa(id)+", '\\x0102')"); err != nil {
+		t.Fatalf("insert face_data: %v", err)
+	}
+	row = a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200).body["rows"].([]any)[0].(map[string]any)
+	expect(t, row, map[string]any{"hasFace": true})
+
+	_, token := a.screen("Front")
+	a.want(a.kiosk(token, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "manual", "staffCode": "S-1",
+		"reason": "Forgot card", "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 400)
+	expect(t, a.want(a.manual(token, "S-1", "Forgot card", a.stamp()), 200).body, map[string]any{"outcome": "unmatched"})
+	expect(t, a.want(a.manual(token, "1001", "Forgot card", a.stamp()), 200).body, map[string]any{"outcome": "recorded", "name": "Sample One"})
+}
+
+func validFaceTemplate(seed float64) []byte {
+	vec := make([]float64, 128)
+	var sum float64
+	for i := range vec {
+		vec[i] = seed + float64(i+1)*0.01
+		sum += vec[i] * vec[i]
+	}
+	norm := math.Sqrt(sum)
+	for i := range vec {
+		vec[i] /= norm
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"version": 1, "model": "sface-2021dec", "dim": 128, "embeddings": [][]float64{vec},
+	})
+	return raw
+}
+
+// faceUpload is what the People page sends: the template, and that consent was given.
+func faceUpload(seed float64, consent bool) []byte {
+	var body map[string]any
+	json.Unmarshal(validFaceTemplate(seed), &body)
+	body["consent"] = consent
+	raw, _ := json.Marshal(body)
+	return raw
+}
+
+func (a *app) enroll(id int, body []byte) result {
+	a.t.Helper()
+	return a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(id)+"/face", map[string]string{"Content-Type": "application/json"}, body)
+}
+
+func (a *app) staffRow(code string) map[string]any {
+	a.t.Helper()
+	for _, row := range a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200).body["rows"].([]any) {
+		if row.(map[string]any)["code"] == code {
+			return row.(map[string]any)
+		}
+	}
+	a.t.Fatalf("no person %s", code)
+	return nil
+}
+
+// screenFaces returns whose face data a check-in computer is given.
+func (a *app) screenFaces(token string) []int {
+	a.t.Helper()
+	ids := []int{}
+	for _, row := range a.want(a.kiosk(token, "GET", "/api/kiosk/faces", nil), 200).body["rows"].([]any) {
+		ids = append(ids, int(row.(map[string]any)["staffId"].(float64)))
+	}
+	return ids
+}
+
+func (a *app) faceCheckIn(token string, staffID int) map[string]any {
+	a.t.Helper()
+	return a.want(a.kiosk(token, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": staffID, "matchScore": 0.72, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 200).body
+}
+
+func TestFaceDataIsSavedOnlyWithARecordOfConsent(t *testing.T) {
+	a := newApp(t)
+	id := a.person("S-1", "Sample One", "1001")
+	a.want(a.enroll(id, validFaceTemplate(1)), 400)
+	a.want(a.enroll(id, faceUpload(1, false)), 400)
+	expect(t, a.staffRow("S-1"), map[string]any{"hasFace": false, "faceConsentAt": nil})
+
+	a.want(a.enroll(id, faceUpload(1, true)), 204)
+	row := a.staffRow("S-1")
+	expect(t, row, map[string]any{"hasFace": true, "faceConsentBy": "boss"})
+	when, err := time.Parse(time.RFC3339, row["faceConsentAt"].(string))
+	if err != nil || !when.Truncate(time.Second).Equal(a.clock().Truncate(time.Second)) {
+		t.Fatalf("consent time = %v (%v), want %v", row["faceConsentAt"], err, a.clock())
+	}
+}
+
+// Face data saved before consent was recorded stays out of use until an admin records it.
+func TestFaceDataWithoutRecordedConsentIsNotUsed(t *testing.T) {
+	a := newApp(t)
+	_, token := a.screen("Front")
+	id := a.person("S-1", "Sample One", "1001")
+	other := a.person("S-2", "Sample Two", "1002")
+	a.want(a.enroll(id, faceUpload(1, true)), 204)
+	if err := a.st.Exec(context.Background(), "UPDATE face_data SET consented_at = NULL, consent_recorded_by = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, a.staffRow("S-1"), map[string]any{"hasFace": true, "faceConsentAt": nil})
+	if got := a.screenFaces(token); len(got) != 0 {
+		t.Fatalf("faces without consent were sent: %v", got)
+	}
+	expect(t, a.faceCheckIn(token, id), map[string]any{"outcome": "unmatched"})
+
+	path := "/api/admin/staff/" + itoa(id) + "/face/consent"
+	a.want(a.call(a.admin, "POST", path, map[string]any{"consent": false}), 400)
+	a.want(a.call(a.admin, "POST", "/api/admin/staff/"+itoa(other)+"/face/consent", map[string]any{"consent": true}), 404)
+	a.want(a.call(a.admin, "POST", path, map[string]any{"consent": true}), 204)
+	first := a.staffRow("S-1")["faceConsentAt"]
+	if got := a.screenFaces(token); len(got) != 1 || got[0] != id {
+		t.Fatalf("faces after consent = %v, want %d", got, id)
+	}
+	expect(t, a.faceCheckIn(token, id), map[string]any{"outcome": "recorded"})
+
+	// Confirming again keeps the first record of who and when.
+	a.advance(time.Hour)
+	a.want(a.call(a.admin, "POST", path, map[string]any{"consent": true}), 204)
+	if again := a.staffRow("S-1")["faceConsentAt"]; again != first {
+		t.Fatalf("the consent record changed: %v, then %v", first, again)
+	}
+}
+
+// Decision P-06: face data is deleted when a person leaves.
+func TestTurningAPersonOffDeletesTheirFaceData(t *testing.T) {
+	a := newApp(t)
+	_, token := a.screen("Front")
+	id := a.person("S-1", "Sample One", "1001")
+	a.want(a.enroll(id, faceUpload(1, true)), 204)
+	path := "/api/admin/staff/" + itoa(id)
+	a.want(a.call(a.admin, "PATCH", path, map[string]any{"name": "Renamed"}), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"hasFace": true})
+
+	a.want(a.call(a.admin, "PATCH", path, map[string]any{"active": false}), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"hasFace": false, "faceConsentAt": nil})
+	if got := a.screenFaces(token); len(got) != 0 {
+		t.Fatalf("faces of a person turned off were sent: %v", got)
+	}
+	a.want(a.enroll(id, faceUpload(1, true)), 409)
+	a.want(a.call(a.admin, "PATCH", path, map[string]any{"active": true}), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"hasFace": false})
+}
+
+// Data left from before this rule is not swept away by a later edit: the owner decides.
+// It cannot be brought into use while the person is off.
+func TestOlderDataOfPeopleAlreadyOffIsLeftForTheOwner(t *testing.T) {
+	a := newApp(t)
+	id := a.person("S-1", "Sample One", "1001")
+	a.want(a.enroll(id, faceUpload(1, true)), 204)
+	for _, sql := range []string{"UPDATE staff SET active = false", "UPDATE face_data SET consented_at = NULL, consent_recorded_by = NULL"} {
+		if err := a.st.Exec(context.Background(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.want(a.call(a.admin, "PATCH", "/api/admin/staff/"+itoa(id), map[string]any{"name": "Renamed", "active": false}), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"hasFace": true})
+	a.want(a.call(a.admin, "POST", "/api/admin/staff/"+itoa(id)+"/face/consent", map[string]any{"consent": true}), 409)
+	a.want(a.call(a.admin, "DELETE", "/api/admin/staff/"+itoa(id)+"/face", nil), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"hasFace": false})
+}
+
+// The admin lists load more rows as they are scrolled, so one request must be able to
+// return every person of a group of about 1,000.
+func TestAScrolledListCanReachEveryone(t *testing.T) {
+	a := newApp(t)
+	for i := 1; i <= 205; i++ {
+		a.person("S-"+itoa(i), "Person "+itoa(i), "9"+itoa(1000+i))
+	}
+	for _, path := range []string{"/api/admin/staff", "/api/admin/records"} {
+		body := a.want(a.call(a.admin, "GET", a.q(path, a.main)+"&limit=1000", nil), 200).body
+		if rows := body["rows"].([]any); len(rows) != 205 || body["total"] != float64(205) {
+			t.Fatalf("%s gave %d of %v rows", path, len(rows), body["total"])
+		}
+	}
+}
+
+// photoFile is a real picture of the given size, as the People page would send it.
+func photoFile(width, height int, asPNG bool) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for x := 0; x < width; x++ {
+		for y := 0; y < height; y++ {
+			img.Set(x, y, color.RGBA{uint8(x), uint8(y), 120, 255})
+		}
+	}
+	var out bytes.Buffer
+	if asPNG {
+		png.Encode(&out, img)
+	} else {
+		jpeg.Encode(&out, img, nil)
+	}
+	return out.Bytes()
+}
+
+func (a *app) putPhoto(id int, contentType string, body []byte) result {
+	a.t.Helper()
+	return a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(id)+"/photo", map[string]string{"Content-Type": contentType}, body)
+}
+
+func isPicture(t *testing.T, r result, width, height int) {
+	t.Helper()
+	if got := r.header.Get("Content-Type"); got != "image/jpeg" {
+		t.Fatalf("content type = %q", got)
+	}
+	config, err := jpeg.DecodeConfig(bytes.NewReader(r.raw))
+	if err != nil || config.Width != width || config.Height != height {
+		t.Fatalf("picture = %+v, %v; want %dx%d", config, err, width, height)
+	}
+}
+
+func TestAPersonCanHaveAPhoto(t *testing.T) {
+	a := newApp(t)
+	id := a.person("S-1", "Sample One", "1001")
+	path := "/api/admin/staff/" + itoa(id) + "/photo"
+	expect(t, a.staffRow("S-1"), map[string]any{"photo": ""})
+	a.want(a.call(a.admin, "GET", path, nil), 404)
+
+	a.want(a.putPhoto(id, "image/png", photoFile(40, 30, true)), 204)
+	first, _ := a.staffRow("S-1")["photo"].(string)
+	if first == "" {
+		t.Fatal("the person list does not say there is a photo")
+	}
+	isPicture(t, a.want(a.call(a.admin, "GET", path, nil), 200), 40, 30) // kept as JPEG
+
+	// A new photo replaces the old one, and its version changes so screens load it again.
+	a.advance(time.Minute)
+	a.want(a.putPhoto(id, "image/jpeg", photoFile(20, 20, false)), 204)
+	if again := a.staffRow("S-1")["photo"]; again == first {
+		t.Fatal("the photo version did not change")
+	}
+	isPicture(t, a.want(a.call(a.admin, "GET", path, nil), 200), 20, 20)
+
+	a.want(a.call(a.admin, "DELETE", path, nil), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"photo": ""})
+	a.want(a.call(a.admin, "GET", path, nil), 404)
+}
+
+func TestOnlySafePicturesAreKept(t *testing.T) {
+	a := newApp(t)
+	id := a.person("S-1", "Sample One", "1001")
+	a.want(a.putPhoto(id, "image/jpeg", []byte("not a picture")), 400)
+	a.want(a.putPhoto(id, "image/png", []byte("\x89PNG\r\n\x1a\nbroken")), 400)
+	a.want(a.putPhoto(id, "image/svg+xml", []byte("<svg xmlns='http://www.w3.org/2000/svg'/>")), 400)
+	a.want(a.putPhoto(id, "image/png", photoFile(1700, 4, true)), 400) // too wide
+	a.want(a.putPhoto(id, "image/jpeg", make([]byte, (2<<20)+1)), 413)
+	a.want(a.putPhoto(999999, "image/jpeg", photoFile(10, 10, false)), 404)
+
+	// Hidden details a camera adds, such as where the picture was taken, are not kept.
+	plain := photoFile(10, 10, false)
+	note := append([]byte("Exif\x00\x00"), []byte("GPS-SECRET-LOCATION")...)
+	tagged := append([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0, byte(len(note) + 2)}, note...)
+	tagged = append(tagged, plain[2:]...)
+	a.want(a.putPhoto(id, "image/jpeg", tagged), 204)
+	kept := a.want(a.call(a.admin, "GET", "/api/admin/staff/"+itoa(id)+"/photo", nil), 200)
+	if bytes.Contains(kept.raw, []byte("GPS-SECRET-LOCATION")) {
+		t.Fatal("the picture's hidden details were kept")
+	}
+}
+
+// A check-in screen is told about a photo with the check-in, and can load only photos of
+// people of its own group who have checked in today.
+func TestACheckInScreenShowsThePhotoOfWhoeverCheckedIn(t *testing.T) {
+	a := newApp(t)
+	students, staffToken, studentToken := a.twoGroups()
+	teacher := int(a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200).body["rows"].([]any)[0].(map[string]any)["id"].(float64))
+	student := int(a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", students), nil), 200).body["rows"].([]any)[0].(map[string]any)["id"].(float64))
+	a.want(a.putPhoto(teacher, "image/jpeg", photoFile(30, 30, false)), 204)
+	a.want(a.putPhoto(student, "image/jpeg", photoFile(30, 30, false)), 204)
+	photo := func(token string, id int) result { return a.kiosk(token, "GET", "/api/kiosk/photos/"+itoa(id), nil) }
+
+	a.want(photo(staffToken, teacher), 404) // not checked in yet today
+	reply := a.want(a.tap(staffToken, newID(), "1001", a.stamp()), 200).body
+	version := a.staffRow("T-1")["photo"]
+	expect(t, reply, map[string]any{"outcome": "recorded", "staffId": itoa(teacher), "photo": version})
+	isPicture(t, a.want(photo(staffToken, teacher), 200), 30, 30)
+	recent := a.want(a.kiosk(staffToken, "GET", "/api/kiosk/recent", nil), 200).body["rows"].([]any)
+	expect(t, recent[0].(map[string]any), map[string]any{"staffId": itoa(teacher), "photo": version})
+
+	a.want(photo(studentToken, teacher), 404) // another group's screen
+	a.want(photo(staffToken, student), 404)
+	a.want(photo("not-a-token", teacher), 401)
+	a.advance(48 * time.Hour)
+	a.want(photo(staffToken, teacher), 404) // checked in on an earlier day only
+}
+
+func TestTurningAPersonOffDeletesTheirPhoto(t *testing.T) {
+	a := newApp(t)
+	id := a.person("S-1", "Sample One", "1001")
+	a.want(a.putPhoto(id, "image/jpeg", photoFile(10, 10, false)), 204)
+	path := "/api/admin/staff/" + itoa(id)
+	a.want(a.call(a.admin, "PATCH", path, map[string]any{"active": false}), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"photo": ""})
+	a.want(a.putPhoto(id, "image/jpeg", photoFile(10, 10, false)), 409)
+	a.want(a.call(a.admin, "PATCH", path, map[string]any{"active": true}), 204)
+	expect(t, a.staffRow("S-1"), map[string]any{"photo": ""})
+}
+
+func TestNoFaceDataIsSentWhenFaceIsOff(t *testing.T) {
+	a := newApp(t)
+	_, token := a.screen("Front")
+	id := a.person("S-1", "Sample One", "1001")
+	a.want(a.enroll(id, faceUpload(1, true)), 204)
+	if got := a.screenFaces(token); len(got) != 1 {
+		t.Fatalf("faces = %v, want one", got)
+	}
+	a.want(a.call(a.admin, "PUT", "/api/admin/groups/"+itoa(a.main), map[string]any{
+		"name": "Staff", "settings": settings(map[string]any{"showFace": false}),
+	}), 204)
+	if got := a.screenFaces(token); len(got) != 0 {
+		t.Fatalf("faces were sent with Face off: %v", got)
+	}
+}
+
+func TestFaceDataUploadAndDelete(t *testing.T) {
+	a := newApp(t)
+	id := a.person("S-1", "Sample One", "1001")
+
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(id)+"/face", map[string]string{"Content-Type": "application/json"}, nil), 400)
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(id)+"/face", map[string]string{"Content-Type": "image/jpeg"}, []byte("not-a-template")), 400)
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(id)+"/face", map[string]string{"Content-Type": "application/json"}, make([]byte, (64<<10)+1)), 413)
+	a.want(a.call(a.admin, "PUT", "/api/admin/staff/"+itoa(id)+"/face", map[string]any{
+		"version": 1, "model": "sface-2021dec", "dim": 128, "embeddings": [][]float64{make([]float64, 128)},
+	}), 400)
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/999999/face", map[string]string{"Content-Type": "application/json"}, faceUpload(1, true)), 404)
+	a.want(a.call(a.admin, "DELETE", "/api/admin/staff/999999/face", nil), 404)
+
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(id)+"/face", map[string]string{"Content-Type": "application/json"}, faceUpload(1, true)), 204)
+	row := a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200).body["rows"].([]any)[0].(map[string]any)
+	expect(t, row, map[string]any{"hasFace": true})
+
+	a.want(a.call(a.admin, "DELETE", "/api/admin/staff/"+itoa(id)+"/face", nil), 204)
+	row = a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200).body["rows"].([]any)[0].(map[string]any)
+	expect(t, row, map[string]any{"hasFace": false})
+}
+
+func TestFaceCheckInAndKioskFaces(t *testing.T) {
+	a := newApp(t)
+	students, staffToken, studentToken := a.twoGroups()
+	teacherID := int(a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", a.main), nil), 200).body["rows"].([]any)[0].(map[string]any)["id"].(float64))
+	studentID := int(a.want(a.call(a.admin, "GET", a.q("/api/admin/staff", students), nil), 200).body["rows"].([]any)[0].(map[string]any)["id"].(float64))
+	noFaceID := a.person("T-2", "No Face Teacher", "1002")
+
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(teacherID)+"/face", map[string]string{"Content-Type": "application/json"}, faceUpload(1, true)), 204)
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(studentID)+"/face", map[string]string{"Content-Type": "application/json"}, faceUpload(2, true)), 204)
+
+	a.want(a.kiosk("not-a-token", "GET", "/api/kiosk/faces", nil), 401)
+	faces := a.want(a.kiosk(staffToken, "GET", "/api/kiosk/faces", nil), 200).body["rows"].([]any)
+	if len(faces) != 1 || int(faces[0].(map[string]any)["staffId"].(float64)) != teacherID {
+		t.Fatalf("staff faces = %v, want only teacher %d", faces, teacherID)
+	}
+
+	// Valid face check-in records attendance.
+	r := a.want(a.kiosk(staffToken, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": teacherID, "matchScore": 0.72, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 200)
+	expect(t, r.body, map[string]any{"outcome": "recorded", "name": "Sample Teacher", "status": "on_time"})
+	expect(t, a.record("T-1"), map[string]any{"status": "on_time", "method": "face"})
+
+	today := a.want(a.call(a.admin, "GET", a.q("/api/admin/today", a.main), nil), 200).body
+	if today["methods"].(map[string]any)["face"] != float64(1) {
+		t.Fatalf("today methods = %v", today["methods"])
+	}
+
+	// Person without face data is unmatched; cross-group face ID is unmatched; bad score is 400.
+	expect(t, a.want(a.kiosk(staffToken, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": noFaceID, "matchScore": 0.72, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 200).body, map[string]any{"outcome": "unmatched"})
+	expect(t, a.want(a.kiosk(staffToken, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": studentID, "matchScore": 0.72, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 200).body, map[string]any{"outcome": "unmatched"})
+	a.want(a.kiosk(staffToken, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": teacherID, "matchScore": 0.2, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 400)
+
+	// Turning showFace off refuses face events with 422.
+	a.want(a.call(a.admin, "PUT", "/api/admin/groups/"+itoa(students), map[string]any{
+		"name": "Students", "settings": settings(map[string]any{"showFace": false}),
+	}), 204)
+	a.want(a.kiosk(studentToken, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": studentID, "matchScore": 0.72, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 422)
 }
 
 // picture returns bytes that start like a PNG file; the number makes each one different.
@@ -625,7 +1025,7 @@ func TestEveryInstallationStartsWithOneGroup(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("groups = %v", list)
 	}
-	expect(t, list[0], map[string]any{"name": "Staff", "keyType": ""})
+	expect(t, list[0], map[string]any{"name": "Staff", "hasKey": false})
 }
 
 func TestGroupCanStartFromDefaultManualOrCopy(t *testing.T) {
@@ -639,10 +1039,10 @@ func TestGroupCanStartFromDefaultManualOrCopy(t *testing.T) {
 
 	a.want(a.do(a.admin, "POST", a.q("/api/admin/banners", manual), map[string]string{"Content-Type": "image/png"}, picture(7)), 201)
 	a.personIn(manual, "ST-1", "Sample Student", "5001")
-	a.makeKey(manual, "manual")
+	a.makeKey(manual)
 	copied := a.newGroup(map[string]any{"name": "Club", "from": "copy", "copyFrom": manual})
 	expect(t, a.group(copied)["settings"].(map[string]any), map[string]any{"lateAfter": "06:45", "idleSeconds": float64(20)})
-	expect(t, a.group(copied), map[string]any{"keyType": "", "people": float64(0), "banners": float64(1)})
+	expect(t, a.group(copied), map[string]any{"hasKey": false, "people": float64(0), "banners": float64(1)})
 
 	// Changing the original afterwards leaves the copy alone.
 	a.want(a.call(a.admin, "PUT", "/api/admin/groups/"+itoa(manual), map[string]any{"name": "Students", "settings": settings(nil)}), 204)
@@ -669,9 +1069,9 @@ func TestBadGroupsAreRefused(t *testing.T) {
 
 func TestOneRotatingKeyConnectsSeveralComputers(t *testing.T) {
 	a := newApp(t)
-	made := a.makeKey(a.main, "rotating")
+	made := a.makeKey(a.main)
 	link, _ := made["setupLink"].(string)
-	if !strings.HasPrefix(link, "otpauth://totp/Maitreyawira%20Attendance%20System:Staff?") || made["key"] != nil {
+	if !strings.HasPrefix(link, "otpauth://totp/Maitreyawira%20Attendance%20System:Staff?") {
 		t.Fatalf("rotating key reply: %v", made)
 	}
 	secret := a.rotating(a.main)
@@ -736,45 +1136,82 @@ func TestWrongCodesLockThatGroupOnly(t *testing.T) {
 	a.want(a.connect("Staff", a.appCode(secret)), 200)
 }
 
-func TestManualKeyIsLongAndCanBeReplaced(t *testing.T) {
+// Rotating codes are the only way to connect a computer: there is no long manual key.
+func TestThereIsNoManualScreenKey(t *testing.T) {
 	a := newApp(t)
-	old := a.makeKey(a.main, "manual")["key"].(string)
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(old) {
-		t.Fatalf("manual key = %q", old)
+	made := a.makeKey(a.main)
+	if made["key"] != nil {
+		t.Fatalf("a manual key was handed out: %v", made)
 	}
-	_, token := a.computer(old)
-	if token == old {
-		t.Fatal("each computer must get a key of its own")
-	}
-	a.want(a.kiosk(old, "GET", "/api/kiosk/config", nil), 401)
-	// Spacing and capitals do not matter.
-	a.want(a.connectKey(strings.ToUpper(old[:32])+" "+old[32:]), 200)
-	fresh := a.makeKey(a.main, "manual")["key"].(string)
-	a.want(a.connectKey(old), 403)
-	a.want(a.connectKey(fresh), 200)
-	a.want(a.kiosk(token, "GET", "/api/kiosk/config", nil), 200) // already connected computers stay
-	// Changing to a rotating key ends the manual one.
-	a.rotating(a.main)
-	a.want(a.connectKey(fresh), 403)
+	a.want(a.call(a.admin, "POST", "/api/admin/groups/"+itoa(a.main)+"/key", map[string]any{"type": "manual"}), 400)
+	a.want(a.call(&http.Client{}, "POST", "/api/connect", map[string]any{"key": strings.Repeat("a", 64)}), 400)
 }
 
-func TestUnknownAndManualGroupsAnswerAlike(t *testing.T) {
+func TestMultipleKeysPerGroupAndRevocation(t *testing.T) {
 	a := newApp(t)
-	a.makeKey(a.main, "manual")
+	made1 := a.want(a.call(a.admin, "POST", "/api/admin/groups/"+itoa(a.main)+"/key", map[string]any{"label": "Alice"}), 201).body
+	s1, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(made1["setupKey"].(string))
+	if err != nil {
+		t.Fatalf("decode key1: %v", err)
+	}
+	if link, _ := made1["setupLink"].(string); !strings.Contains(link, "Alice") {
+		t.Fatalf("labeled setupLink = %q", link)
+	}
+	token1 := a.want(a.connect("Staff", a.appCode(s1)), 200).body["token"].(string)
+
+	made2 := a.want(a.call(a.admin, "POST", "/api/admin/groups/"+itoa(a.main)+"/key", map[string]any{"label": "Bob"}), 201).body
+	s2, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(made2["setupKey"].(string))
+	if err != nil {
+		t.Fatalf("decode key2: %v", err)
+	}
+	a.advance(30 * time.Second)
+	// Both active keys work simultaneously without replacing each other.
+	a.want(a.connect("Staff", a.appCode(s1)), 200)
+	a.want(a.connect("Staff", a.appCode(s2)), 200)
+
+	listed := a.want(a.call(a.admin, "GET", "/api/admin/groups/"+itoa(a.main)+"/keys", nil), 200).body["rows"].([]any)
+	if len(listed) != 2 {
+		t.Fatalf("listed keys = %d, want 2: %v", len(listed), listed)
+	}
+	for _, rawKey := range listed {
+		km := rawKey.(map[string]any)
+		if _, hasSecret := km["totpSecret"]; hasSecret {
+			t.Fatalf("key list exposed secret: %v", km)
+		}
+	}
+
+	// Revoking key 1 stops only key 1; key 2 and already-connected computers stay working.
+	id1 := int(made1["id"].(float64))
+	id2 := int(made2["id"].(float64))
+	a.want(a.call(a.admin, "POST", "/api/admin/groups/"+itoa(a.main)+"/keys/"+itoa(id1)+"/revoke", nil), 204)
+	a.advance(30 * time.Second)
+	a.want(a.connect("Staff", a.appCode(s1)), 403)
+	a.want(a.connect("Staff", a.appCode(s2)), 200)
+	a.want(a.kiosk(token1, "GET", "/api/kiosk/config", nil), 200)
+	expect(t, a.group(a.main), map[string]any{"hasKey": true})
+
+	// Revoking the last active key sets hasKey to false.
+	a.want(a.call(a.admin, "POST", "/api/admin/groups/"+itoa(a.main)+"/keys/"+itoa(id2)+"/revoke", nil), 204)
+	a.advance(30 * time.Second)
+	a.want(a.connect("Staff", a.appCode(s2)), 403)
+	expect(t, a.group(a.main), map[string]any{"hasKey": false})
+}
+
+func TestUnknownGroupsAndGroupsWithoutAKeyAnswerAlike(t *testing.T) {
+	a := newApp(t)
 	unknown := a.want(a.connect("Nowhere", "123456"), 403)
-	manual := a.want(a.connect("Staff", "123456"), 403)
-	if string(unknown.raw) != string(manual.raw) {
-		t.Fatalf("answers differ: %s vs %s", unknown.raw, manual.raw)
+	keyless := a.want(a.connect("Staff", "123456"), 403)
+	if string(unknown.raw) != string(keyless.raw) {
+		t.Fatalf("answers differ: %s vs %s", unknown.raw, keyless.raw)
 	}
 	a.want(a.connect("Staff", "12345"), 400)
-	a.want(a.connectKey("abc"), 400)
 }
 
 func TestOnlyAdminsCanMakeGroupsAndKeys(t *testing.T) {
 	a := newApp(t)
 	for _, client := range []*http.Client{{}, a.signIn("guard", approverPassword)} {
 		for _, path := range []string{"/api/admin/groups", "/api/admin/groups/" + itoa(a.main) + "/key"} {
-			if r := a.call(client, "POST", path, map[string]any{"name": "x", "from": "default", "type": "manual"}); r.status != 401 && r.status != 403 {
+			if r := a.call(client, "POST", path, map[string]any{"name": "x", "from": "default"}); r.status != 401 && r.status != 403 {
 				t.Fatalf("%s = %d", path, r.status)
 			}
 		}
@@ -789,7 +1226,7 @@ func (a *app) twoGroups() (students int, staffToken, studentToken string) {
 	a.person("T-1", "Sample Teacher", "1001")
 	a.personIn(students, "ST-1", "Sample Student", "5001")
 	_, staffToken = a.screen("staff")
-	_, studentToken = a.computer(a.makeKey(students, "manual")["key"].(string))
+	_, studentToken = a.computer(students)
 	return students, staffToken, studentToken
 }
 
@@ -844,7 +1281,7 @@ func TestEachScreenGetsItsGroupsSettingsAndBannersOnly(t *testing.T) {
 	a.want(a.kiosk(studentToken, "GET", "/api/kiosk/banners/"+itoa(banner), nil), 404)
 	a.want(a.kiosk(staffToken, "GET", "/api/kiosk/banners/"+itoa(banner), nil), 200)
 	// A method switched off for the group is refused for good, so a saved tap is not retried for ever.
-	a.want(a.manual(studentToken, "ST-1", approverPIN, "Forgot card", a.stamp()), 422)
+	a.want(a.manual(studentToken, "5001", "Forgot card", a.stamp()), 422)
 	expect(t, a.recordIn(students, "ST-1"), map[string]any{"status": "not_checked_in"})
 }
 
@@ -903,7 +1340,7 @@ func TestScreenAdminManagesOnlyTheirOwnGroup(t *testing.T) {
 		a.want(a.call(c, "GET", a.q("/api/admin/"+path, students), nil), 200)
 	}
 	a.want(a.call(c, "PUT", "/api/admin/groups/"+itoa(students), map[string]any{"name": "Students", "settings": settings(map[string]any{"lateAfter": "07:00"})}), 204)
-	a.want(a.call(c, "POST", "/api/admin/groups/"+itoa(students)+"/key", map[string]any{"type": "manual"}), 201)
+	a.want(a.call(c, "POST", "/api/admin/groups/"+itoa(students)+"/key", map[string]any{}), 201)
 	a.want(a.call(c, "POST", "/api/admin/records", map[string]any{"groupId": students, "date": "2026-11-30", "staffIds": []int{student}, "status": "excused", "reason": "Note"}), 200)
 	listed := a.want(a.call(c, "GET", "/api/admin/groups", nil), 200).body["rows"].([]any)
 	if len(listed) != 1 || listed[0].(map[string]any)["name"] != "Students" {
@@ -917,15 +1354,25 @@ func TestScreenAdminManagesOnlyTheirOwnGroup(t *testing.T) {
 	}{
 		{"GET", a.q("/api/admin/today", a.main), nil},
 		{"GET", a.q("/api/admin/records", a.main), nil},
+		{"GET", a.q("/api/admin/analytics", a.main), nil},
+		{"GET", a.q("/api/admin/analytics/export", a.main), nil},
 		{"GET", a.q("/api/admin/staff", a.main), nil},
 		{"GET", a.q("/api/admin/devices", a.main), nil},
 		{"GET", a.q("/api/admin/banners", a.main), nil},
 		{"GET", "/api/admin/records/history?date=2026-11-30&staffId=" + itoa(teacher), nil},
 		{"POST", "/api/admin/records", map[string]any{"groupId": a.main, "date": "2026-11-30", "staffIds": []int{teacher}, "status": "absent", "reason": "x"}},
-		{"POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "T-9", "name": "Intruder"}},
+		{"POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "T-9", "name": "Intruder", "cardCode": "9999"}},
 		{"PATCH", "/api/admin/staff/" + itoa(teacher), map[string]any{"name": "Changed"}},
+		{"PUT", "/api/admin/staff/" + itoa(teacher) + "/face", map[string]any{"face": "bytes"}},
+		{"DELETE", "/api/admin/staff/" + itoa(teacher) + "/face", nil},
+		{"GET", "/api/admin/staff/" + itoa(teacher) + "/photo", nil},
+		{"DELETE", "/api/admin/staff/" + itoa(teacher) + "/photo", nil},
+		{"GET", a.q("/api/admin/analytics/csv?dataset=attendance", a.main), nil},
+		{"POST", "/api/admin/staff/" + itoa(teacher) + "/face/consent", map[string]any{"consent": true}},
 		{"PUT", "/api/admin/groups/" + itoa(a.main), map[string]any{"name": "Taken", "settings": settings(nil)}},
-		{"POST", "/api/admin/groups/" + itoa(a.main) + "/key", map[string]any{"type": "manual"}},
+		{"GET", "/api/admin/groups/" + itoa(a.main) + "/keys", nil},
+		{"POST", "/api/admin/groups/" + itoa(a.main) + "/key", map[string]any{}},
+		{"POST", "/api/admin/groups/" + itoa(a.main) + "/keys/1/revoke", nil},
 		{"POST", "/api/admin/devices/" + itoa(teacherComputer) + "/revoke", nil},
 		{"GET", "/api/admin/banners/" + itoa(teacherBanner), nil},
 		{"DELETE", "/api/admin/banners/" + itoa(teacherBanner), nil},
@@ -947,7 +1394,7 @@ func TestScreenAdminCannotOpenFromAnotherGroupsScreen(t *testing.T) {
 	students := a.newGroup(map[string]any{"name": "Students", "from": "default"})
 	a.screenAdmin("studentlead", students)
 	_, staffToken := a.screen("staff")
-	_, studentToken := a.computer(a.makeKey(students, "manual")["key"].(string))
+	_, studentToken := a.computer(students)
 	login := func(token string) int {
 		return a.kiosk(token, "POST", "/api/auth/login", map[string]any{"screenName": "Students", "password": screenPassword}).status
 	}
@@ -1015,8 +1462,14 @@ func TestWholeAdminManagesAccounts(t *testing.T) {
 
 func TestUnknownPageIsARealNotFound(t *testing.T) {
 	a := newApp(t)
-	for _, path := range []string{"/", "/checkin", "/admin", "/admin/attendance"} {
+	// Admin panels are addressed as /admin/{screen}/{panel}. The older short addresses still load.
+	for _, path := range []string{"/", "/checkin", "/admin", "/admin/attendance", "/admin/analytics", "/admin/institution",
+		"/admin/staff/today", "/admin/students-test/attendance", "/admin/staff/analytics", "/admin/staff-2/people", "/admin/staff/data", "/admin/staff/report", "/admin/report",
+		"/admin/%E8%80%81%E5%B8%88/settings", "/admin/staff/screens"} {
 		a.want(a.call(&http.Client{}, "GET", path, nil), 200)
+	}
+	for _, path := range []string{"/admin/staff", "/admin/staff/nonsense", "/admin/staff/institution", "/admin/staff/attendance/more"} {
+		a.want(a.call(&http.Client{}, "GET", path, nil), 404)
 	}
 	r := a.want(a.call(&http.Client{}, "GET", "/no/such/page", nil), 404)
 	if !strings.Contains(string(r.raw), "app shell") {
@@ -1026,6 +1479,215 @@ func TestUnknownPageIsARealNotFound(t *testing.T) {
 		t.Fatal("security headers missing")
 	}
 	a.want(a.call(&http.Client{}, "GET", "/api/nope", nil), 404)
+}
+
+// reportDay has one on-time and one late arrival, an unknown card, and an admin change.
+func (a *app) reportDay() {
+	a.t.Helper()
+	add := func(code, name, class, card string) int {
+		return int(a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": code, "name": name, "class": class, "cardCode": card}), 201).body["id"].(float64))
+	}
+	add("S-1", "=HYPERLINK(\"http://x\")", "Class A", "770001")
+	add("S-2", "老师 Two", "+Class B", "770002")
+	three := add("S-3", "Cara, \"C\"", "Class A", "770003")
+	_, token := a.screen("Front")
+	a.at(7, 15)
+	a.want(a.tap(token, newID(), "770001", a.stamp()), 200)
+	a.at(7, 45)
+	a.want(a.tap(token, newID(), "770002", a.stamp()), 200)
+	a.want(a.tap(token, newID(), "779999", a.stamp()), 200) // unknown card
+	a.want(a.call(a.admin, "POST", "/api/admin/records", map[string]any{
+		"groupId": a.main, "date": "2026-11-30", "staffIds": []int{three}, "status": "excused", "reason": "-sick note",
+	}), 200)
+}
+
+func readCSV(t *testing.T, raw []byte) [][]string {
+	t.Helper()
+	if !bytes.HasPrefix(raw, []byte("\xef\xbb\xbf")) {
+		t.Fatalf("no UTF-8 mark, so Excel would garble names: %q", raw[:min(len(raw), 40)])
+	}
+	rows, err := csv.NewReader(bytes.NewReader(raw[3:])).ReadAll()
+	if err != nil {
+		t.Fatalf("bad CSV: %v", err)
+	}
+	return rows
+}
+
+func (a *app) reportCSV(dataset string) result {
+	a.t.Helper()
+	return a.want(a.call(a.admin, "GET", a.q("/api/admin/analytics/csv?from=2026-11-30&to=2026-11-30&dataset="+dataset, a.main), nil), 200)
+}
+
+var reportDatasets = []string{"attendance", "checkins", "changes", "people", "classes", "daily", "summary"}
+
+func TestReportDataCanBePulledAsCSV(t *testing.T) {
+	a := newApp(t)
+	a.reportDay()
+	rowsOf := map[string][][]string{}
+	for _, dataset := range reportDatasets {
+		r := a.reportCSV(dataset)
+		if got := r.header.Get("Content-Type"); got != "text/csv; charset=utf-8" {
+			t.Fatalf("%s content type = %q", dataset, got)
+		}
+		// The name says which screen, which data, which dates, and when it was made.
+		name := regexp.MustCompile(`^attachment; filename="mas-report_staff_` + dataset + `_2026-11-30_to_2026-11-30_[0-9]{8}-[0-9]{6}\.csv"$`)
+		if got := r.header.Get("Content-Disposition"); !name.MatchString(got) {
+			t.Fatalf("%s file name = %q", dataset, got)
+		}
+		// Card codes open the check-in, so no download carries them.
+		if bytes.Contains(r.raw, []byte("77000")) || bytes.Contains(r.raw, []byte("779999")) {
+			t.Fatalf("%s contains a card code:\n%s", dataset, r.raw)
+		}
+		rowsOf[dataset] = readCSV(t, r.raw)
+	}
+	count := map[string]int{"attendance": 3, "checkins": 3, "changes": 1, "people": 3, "classes": 2, "daily": 1}
+	for dataset, want := range count {
+		if got := len(rowsOf[dataset]) - 1; got != want {
+			t.Fatalf("%s has %d rows, want %d: %v", dataset, got, want, rowsOf[dataset])
+		}
+	}
+	// Text that a spreadsheet would run as a formula is made harmless; other text is unchanged.
+	all := fmt.Sprint(rowsOf)
+	for _, want := range []string{"'=HYPERLINK(\"http://x\")", "'+Class B", "'-sick note", "老师 Two", "Cara, \"C\""} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("missing %q in %s", want, all)
+		}
+	}
+	changes := rowsOf["changes"]
+	if !slices.Equal(changes[0], []string{"Date", "ID", "Name", "Class", "Old Status", "Old Time In", "Old Time Out", "New Status", "New Time In", "New Time Out", "Reason", "Changed By", "Changed At"}) || changes[1][7] != "excused" || changes[1][11] != "boss" {
+		t.Fatalf("changes = %v", changes)
+	}
+	a.want(a.call(a.admin, "GET", a.q("/api/admin/analytics/csv?dataset=passwords", a.main), nil), 400)
+}
+
+func TestAllReportDataDownloadsAsOneZip(t *testing.T) {
+	a := newApp(t)
+	a.reportDay()
+	r := a.reportCSV("all")
+	if got := r.header.Get("Content-Disposition"); !regexp.MustCompile(`filename="mas-report_staff_all_2026-11-30_to_2026-11-30_[0-9]{8}-[0-9]{6}\.zip"`).MatchString(got) {
+		t.Fatalf("file name = %q", got)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(r.raw), int64(len(r.raw)))
+	if err != nil {
+		t.Fatalf("not a zip: %v", err)
+	}
+	var found []string
+	for _, f := range zr.File {
+		found = append(found, strings.Split(f.Name, "_")[2])
+	}
+	if !slices.Equal(found, reportDatasets) {
+		t.Fatalf("zip holds %v, want %v", found, reportDatasets)
+	}
+}
+
+func TestReportComparesWithThePeriodBefore(t *testing.T) {
+	a := newApp(t)
+	a.reportDay()
+	get := func(day string) map[string]any {
+		return a.want(a.call(a.admin, "GET", a.q("/api/admin/analytics?from="+day+"&to="+day, a.main), nil), 200).body
+	}
+	same := get("2026-11-30")
+	expect(t, same["previous"].(map[string]any), map[string]any{"from": "2026-11-29", "to": "2026-11-29", "activeDays": float64(0)})
+	next := get("2026-12-01")["previous"].(map[string]any)
+	expect(t, next, map[string]any{"from": "2026-11-30", "activeDays": float64(1), "attendanceRatePct": same["summary"].(map[string]any)["attendanceRatePct"], "late": float64(1)})
+	if same["summary"].(map[string]any)["today"] != "2026-11-30" {
+		t.Fatalf("today = %v", same["summary"])
+	}
+}
+
+func TestAnalyticsAndExcelExport(t *testing.T) {
+	a := newApp(t)
+	p1 := int(a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-1", "name": "Alice", "class": "Class A", "cardCode": "1001"}), 201).body["id"].(float64))
+	p2 := int(a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-2", "name": "Bob", "class": "Class B", "cardCode": "1002"}), 201).body["id"].(float64))
+	p3 := int(a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "S-3", "name": "Cara", "class": "Class B", "cardCode": "1003"}), 201).body["id"].(float64))
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(p1)+"/face", map[string]string{"Content-Type": "application/json"}, faceUpload(1, true)), 204)
+
+	_, token := a.screen("Front")
+	a.at(7, 15)
+	a.want(a.kiosk(token, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": p1, "matchScore": 0.75, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 200)
+	a.at(7, 45)
+	a.want(a.tap(token, newID(), "1002", a.stamp()), 200)
+	a.want(a.tap(token, newID(), "9999", a.stamp()), 200) // unmatched
+	a.want(a.call(a.admin, "POST", "/api/admin/records", map[string]any{
+		"groupId": a.main, "date": "2026-11-30", "staffIds": []int{p3}, "status": "excused", "reason": "Leave",
+	}), 200)
+	_ = p2
+
+	a.want(a.call(a.admin, "GET", a.q("/api/admin/analytics?from=2026-12-01&to=2026-11-30", a.main), nil), 400)
+	a.want(a.call(a.admin, "GET", a.q("/api/admin/analytics?from=2025-01-01&to=2026-11-30", a.main), nil), 400)
+
+	res := a.want(a.call(a.admin, "GET", a.q("/api/admin/analytics?from=2026-11-30&to=2026-11-30", a.main), nil), 200)
+	sum := res.body["summary"].(map[string]any)
+	if sum["totalPeople"] != float64(3) || sum["faceEnrolled"] != float64(1) || sum["activeDays"] != float64(1) || sum["avgLateMinutes"] != float64(15) {
+		t.Fatalf("summary unexpected: %v", sum)
+	}
+	if len(res.body["daily"].([]any)) != 1 || len(res.body["classes"].([]any)) != 2 || len(res.body["people"].([]any)) != 3 || len(res.body["arrivalBuckets"].([]any)) != 2 {
+		t.Fatalf("analytics arrays unexpected: %s", res.raw)
+	}
+
+	exp := a.want(a.call(a.admin, "GET", a.q("/api/admin/analytics/export?from=2026-11-30&to=2026-11-30", a.main), nil), 200)
+	if gotCT := exp.header.Get("Content-Type"); !strings.Contains(gotCT, "spreadsheetml.sheet") {
+		t.Fatalf("export content-type = %q", gotCT)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(exp.raw), int64(len(exp.raw)))
+	if err != nil {
+		t.Fatalf("export not a zip: %v", err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	for i := 1; i <= 5; i++ {
+		want := "xl/worksheets/sheet" + itoa(i) + ".xml"
+		if !names[want] {
+			t.Fatalf("missing %s in exported xlsx", want)
+		}
+	}
+}
+
+func TestTodayOperationalPayload(t *testing.T) {
+	a := newApp(t)
+	p1 := int(a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "T-1", "name": "Alice", "class": "Class A", "cardCode": "2001"}), 201).body["id"].(float64))
+	_ = a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "T-2", "name": "Bob", "class": "Class B", "cardCode": "2002"}), 201)
+	_ = a.want(a.call(a.admin, "POST", "/api/admin/staff", map[string]any{"groupId": a.main, "code": "T-3", "name": "Cara", "class": "Class B", "cardCode": "2003"}), 201)
+	a.want(a.do(a.admin, "PUT", "/api/admin/staff/"+itoa(p1)+"/face", map[string]string{"Content-Type": "application/json"}, faceUpload(1, true)), 204)
+
+	_, token := a.screen("Gate")
+	a.at(7, 10)
+	a.want(a.kiosk(token, "POST", "/api/kiosk/events", map[string]any{
+		"id": newID(), "method": "face", "staffId": p1, "matchScore": 0.80, "capturedAt": a.stamp(), "sentAt": a.stamp(),
+	}), 200)
+	a.at(7, 50)
+	a.want(a.tap(token, newID(), "2002", a.stamp()), 200)
+
+	body := a.want(a.call(a.admin, "GET", a.q("/api/admin/today", a.main), nil), 200).body
+	schedule := body["schedule"].(map[string]any)
+	if schedule["lateAfter"] != "07:30" || schedule["now"] != "07:50" {
+		t.Fatalf("today schedule = %v", schedule)
+	}
+	summary := body["summary"].(map[string]any)
+	if summary["checkedIn"] != float64(2) || summary["attendanceRate"] != float64(66.7) || summary["punctualityRate"] != float64(50) || summary["avgLateMinutes"] != float64(20) {
+		t.Fatalf("today summary = %v", summary)
+	}
+	classes := body["classes"].([]any)
+	if len(classes) != 2 || classes[0].(map[string]any)["class"] != "Class B" {
+		t.Fatalf("today classes = %v", classes)
+	}
+	att := body["attention"].(map[string]any)
+	notIn := att["notCheckedIn"].([]any)
+	late := att["late"].([]any)
+	if len(notIn) != 1 || notIn[0].(map[string]any)["name"] != "Cara" {
+		t.Fatalf("notCheckedIn = %v", notIn)
+	}
+	if len(late) != 1 || late[0].(map[string]any)["name"] != "Bob" || late[0].(map[string]any)["lateMinutes"] != float64(20) {
+		t.Fatalf("late = %v", late)
+	}
+	recent := body["recent"].([]any)
+	if len(recent) != 2 || recent[0].(map[string]any)["name"] != "Bob" {
+		t.Fatalf("recent = %v", recent)
+	}
 }
 
 func itoa(n int) string { raw, _ := json.Marshal(n); return string(raw) }

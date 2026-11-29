@@ -19,6 +19,7 @@ var migrations embed.FS
 var (
 	ErrNotFound = errors.New("not found")
 	ErrConflict = errors.New("already in use")
+	ErrInactive = errors.New("the person is turned off")
 )
 
 type Store struct{ db *pgxpool.Pool }

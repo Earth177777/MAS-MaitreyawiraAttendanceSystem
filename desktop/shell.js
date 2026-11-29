@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url'
 import { mayOpenOutside, resolveRequest } from './route.js'
 
 const HOME = 'app://mas/'
-const POLICY = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; " +
-  "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+const POLICY = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; " +
+  "img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 // Must run before the app is ready.
 export function registerScheme() {

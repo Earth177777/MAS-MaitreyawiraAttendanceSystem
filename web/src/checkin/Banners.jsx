@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiImage } from '../lib/api.js'
+import DefaultSlide from './DefaultSlide.jsx'
 
 const SHOW_MS = 8000
 
@@ -40,21 +41,26 @@ export function useBanners(ids, code, online) {
 }
 
 // Touching it wakes the screen, which also stops the slideshow.
-export function Slideshow({ images, onWake }) {
+export function Slideshow({ slides, onWake }) {
   const [turn, setTurn] = useState(0)
   useEffect(() => {
-    if (images.length < 2) return undefined
+    if (slides.length < 2) return undefined
     const timer = setInterval(() => setTurn((n) => n + 1), SHOW_MS)
     return () => clearInterval(timer)
-  }, [images.length])
-  const current = turn % images.length
+  }, [slides.length])
+  const current = turn % slides.length
+  // The dots turn dark over a pale banner.
+  const [on, off] = slides[current]?.light ? ['bg-[#111827]', 'bg-[#111827]/25'] : ['bg-white', 'bg-white/35']
 
   return (
-    <button type="button" className="banner" onClick={onWake} aria-label="Wake the screen">
-      {images.map((src, i) => <img key={src} src={src} alt="" className={i === current ? 'shown' : ''} />)}
-      {images.length > 1 && (
-        <span className="marks" aria-hidden="true">
-          {images.map((src, i) => <i key={src} className={i === current ? 'on' : ''} />)}
+    <button type="button" className="relative min-h-0 max-[900px]:h-[24dvh] p-0 overflow-hidden border border-line rounded-xl bg-[#090d14]" onClick={onWake} aria-label="Wake the screen">
+      {slides.map((slide, i) => (slide.src
+        ? <img key={slide.id} src={slide.src} alt="" className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-800 ${i === current ? 'opacity-100' : 'opacity-0'}`} />
+        : <DefaultSlide key={slide.id} slide={slide} current={i === current} />
+      ))}
+      {slides.length > 1 && (
+        <span className="absolute left-0 right-0 bottom-4 flex justify-center gap-1.5" aria-hidden="true">
+          {slides.map((slide, i) => <i key={slide.id} className={`w-7 h-1.5 rounded-full ${slides[current]?.light ? '' : 'shadow-[0_0_4px_rgba(0,0,0,.5)]'} ${i === current ? on : off}`} />)}
         </span>
       )}
     </button>

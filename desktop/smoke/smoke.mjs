@@ -90,16 +90,44 @@ async function run() {
     if (!image.isEmpty()) writeFileSync(join(MAS_SMOKE_EVIDENCE, file), image.toPNG())
   }
 
+  check('the sample data makes no approver account (manual entry needs no approver, D-046)', !/approver/i.test(readFileSync(MAS_SMOKE_CREDENTIALS, 'utf8')))
   await waitFor('the app opens on the connect screen', () => page("Boolean(document.querySelector('.code-input'))"), Boolean)
   check('screens are served from app://, not from the server', (await page('location.protocol')) === 'app:')
 
   await admin('/auth/login', { method: 'POST', body: { username: 'admin', password: secret('admin password'), masterPassword: secret('manual admin password (admin)') } })
-  const made = await admin('/admin/groups/1/key', { method: 'POST', body: { type: 'rotating' } })
+  await admin('/admin/groups/1', {
+    method: 'PUT',
+    body: {
+      name: 'Staff',
+      settings: {
+        scheduleName: 'Work day', opens: '06:00', lateAfter: '07:30', checkoutFrom: '23:59',
+        showFace: true, allowCard: true, allowManual: true, idleSeconds: 45,
+      },
+    },
+  })
+  const made = await admin('/admin/groups/1/key', { method: 'POST', body: {} })
   await page(`(() => { const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }; set(document.querySelector('form input'), 'Staff'); set(document.querySelector('.code-input'), '${passwordAppCode(made.setupKey)}'); setTimeout(() => document.querySelector('form button[type=submit]').click(), 100) })()`)
   await waitFor('the group\'s password-app code connects the desktop app', () => text('.brand small'), (v) => v === 'Staff')
+  await waitFor('the check-in screen is one scanner, with no method tabs', () => page("Boolean(document.querySelector('.scan-guide')) && !document.querySelector('[aria-label=\\'Check-in method\\']')"), Boolean)
 
+  check('the footer says © 2025', (await text('footer')).includes('© 2025'))
+  const lineBefore = await text('.motivation')
+  check('a motivation line shows by the clock', lineBefore.length > 10)
   await tap('1000001')
   await waitFor('a card tap is recorded while online', () => text('.result h3'), (v) => v === 'Sample Person 001')
+  await waitFor('the motivation line changes after a check-in', () => text('.motivation'), (v) => v.length > 10 && v !== lineBefore)
+  await waitFor('beside the clock, the latest person without a photo says so', () => text('.latest-photo'), (v) => v.includes('Photo not available') && v.includes('Sample Person 001'))
+  // A common front-desk screen. The clock, photo and motivation line must leave room for the list.
+  window.setContentSize(1366, 768)
+  await tap('1000003')
+  await waitFor('a second card tap is recorded', () => text('.result h3'), (v) => v === 'Sample Person 003')
+  await tap('1000004')
+  await waitFor('a third card tap is recorded', () => text('.result h3'), (v) => v === 'Sample Person 004')
+  await waitFor('at 1366 by 768 the top 3 latest check-ins can be seen', () => page(`(() => {
+    const list = document.querySelector('[aria-label="Information"] ul')
+    const box = list.getBoundingClientRect()
+    return [...list.children].filter((row) => { const r = row.getBoundingClientRect(); return r.top >= box.top - 1 && r.bottom <= box.bottom + 1 }).length
+  })()`), (v) => v >= 3, 5000)
 
   await stopServer()
   await tap('1000002')
@@ -129,12 +157,12 @@ async function run() {
     setTimeout(() => document.querySelector('dialog button[type=submit]').click(), 100)
     return fields.length
   })()`)
-  const leave = async () => {
-    await page("document.querySelector('.sidebar .button.bottom').click()")
+  const leave = async (control = '.sidebar .button.bottom') => {
+    await page(`document.querySelector(${JSON.stringify(control)}).click()`)
     await waitFor('leaving the admin panel returns to check-in', () => page("Boolean(document.querySelector('.kiosk'))"), Boolean)
     check('leaving the admin panel signs out', (await page("fetch('/api/auth/me').then((r) => r.status)")) === 401)
   }
-  const navigation = () => page("[...document.querySelectorAll('.nav-item')].map((a) => a.textContent)")
+  const navigation = () => page("[...document.querySelectorAll('.nav-item')].map((a) => a.getAttribute('aria-label'))")
 
   await tapLogo(7)
   await sleep(300)
@@ -143,14 +171,40 @@ async function run() {
   await waitFor('the eighth tap asks for the admin passkey', () => page("Boolean(document.querySelector('dialog'))"), Boolean)
   check('a screen admin has 2 fields', (await signIn('Screen admin', ['Staff', screenPassword])) === 2)
   await waitFor('the screen admin opens the panel', () => text('.content h1'), (v) => v === 'Today')
-  check('a screen admin has no Institution page or group chooser', !(await navigation()).includes('Institution') && !(await page("Boolean(document.querySelector('.topbar select'))")))
+  check('a screen admin has no Institution page or screen chooser', !(await navigation()).includes('Institution') && !(await page("Boolean(document.querySelector('.screen-picker'))")))
   await leave()
   await tapLogo(8)
   await sleep(300)
   check('a whole admin has 3 fields', (await signIn('Whole admin', ['admin', secret('admin password'), secret('manual admin password (admin)')])) === 3)
   // This also proves the sign-in cookie works through the desktop shell.
   await waitFor('the whole admin gets the Institution page', navigation, (v) => v.includes('Institution'))
-  await leave()
+  check('the admin sidebar is icons only, with no way to collapse or widen it', await page(`(() => {
+    const bar = document.querySelector('.sidebar')
+    return bar.offsetWidth === 80 && bar.innerText.trim() === '' && !document.querySelector('.shell.admin [aria-expanded]')
+      && [...bar.querySelectorAll('.nav-item, .button')].every((el) => el.dataset.tip && el.getAttribute('aria-label'))
+  })()`))
+  await waitFor('the whole admin chooses which screen to set', () => page("[...document.querySelectorAll('.screen-picker button')].map((b) => b.textContent)"), (v) => v.includes('Staff'))
+  await page("[...document.querySelectorAll('.nav-item')].find((a) => a.getAttribute('aria-label') === 'Attendance').click()")
+  await waitFor('the address names the screen and the panel', () => page('location.pathname'), (v) => v === '/admin/staff/attendance')
+  await page("[...document.querySelectorAll('.nav-item')].find((a) => a.getAttribute('aria-label') === 'Settings').click()")
+  await waitFor('Settings credits MITC as developer and Webtinous as co-developer', () => text('.about-credit'),
+    (v) => v.includes('Maitreyawira Innovation Technology Club (MITC)') && v.includes('Co-developed with Webtinous · by Continous Group'))
+  check('the admin footer says the same', (await text('.content ~ * footer, .shell footer, footer')).includes('Co-developed with Webtinous'))
+  check('the top bar has a Back to kiosk button', await page("document.querySelector('.topbar .back-to-kiosk')?.textContent === 'Back to kiosk'"))
+  // With no uploaded banners, an idle screen shows the built-in ones.
+  await admin('/admin/groups/1', {
+    method: 'PUT',
+    body: {
+      name: 'Staff',
+      settings: {
+        scheduleName: 'Work day', opens: '06:00', lateAfter: '07:30', checkoutFrom: '23:59',
+        showFace: true, allowCard: true, allowManual: true, idleSeconds: 10,
+      },
+    },
+  })
+  await leave('.topbar .back-to-kiosk')
+  await waitFor('an idle screen with no uploads shows the MPS banner first', () => text('.slide[data-current]'), (v) => v.includes('mps.maitreyawira.com'), 30000)
+  check('the built-in banners are MPS, MITC, then a test banner', (await page("[...document.querySelectorAll('.slide')].map((s) => s.dataset.slide).join()")) === 'mps,mitc,test')
 
   const outside = await page("fetch('app://mas/..%2f..%2fmain.js').then((r) => r.text(), () => 'blocked')")
   check('the screens cannot read files outside the build folder', !outside.includes('registerScheme'))

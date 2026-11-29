@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -77,8 +79,13 @@ func (s *server) kioskRecent(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := []map[string]string{}
 	for _, e := range events {
-		rows = append(rows, map[string]string{"name": e.Name, "method": e.Method,
-			"time": attendance.ClockOf(e.CapturedAt, rules.Location).String(), "direction": attendance.Direction(e.CapturedAt, rules)})
+		row := map[string]string{"name": e.Name, "method": e.Method,
+			"time": attendance.ClockOf(e.CapturedAt, rules.Location).String(), "direction": attendance.Direction(e.CapturedAt, rules)}
+		if err := s.addPhotoRef(r, row, e.StaffID); err != nil {
+			failStore(w, err)
+			return
+		}
+		rows = append(rows, row)
 	}
 	writeJSON(w, 200, map[string]any{"rows": rows})
 }
@@ -97,16 +104,48 @@ func (s *server) kioskBanner(w http.ResponseWriter, r *http.Request) {
 	w.Write(image)
 }
 
+// kioskFaces gives a check-in computer the face data it matches against: only while Face
+// is switched on for its group, and only data with a record of consent.
+func (s *server) kioskFaces(w http.ResponseWriter, r *http.Request) {
+	group, err := s.store.Group(r.Context(), device(r).GroupID)
+	if err != nil {
+		failStore(w, err)
+		return
+	}
+	var records []store.FaceRecord
+	if group.Settings.ShowFace {
+		records, err = s.store.GroupFaceData(r.Context(), group.ID)
+	}
+	if err != nil {
+		failStore(w, err)
+		return
+	}
+	type faceView struct {
+		StaffID    int64       `json:"staffId"`
+		Name       string      `json:"name"`
+		Embeddings [][]float64 `json:"embeddings"`
+	}
+	rows := []faceView{}
+	for _, rec := range records {
+		tmpl, ok := parseFaceTemplate(rec.Template)
+		if !ok {
+			continue
+		}
+		rows = append(rows, faceView{StaffID: rec.StaffID, Name: rec.Name, Embeddings: tmpl.Embeddings})
+	}
+	writeJSON(w, 200, map[string]any{"rows": rows})
+}
+
 type eventInput struct {
-	ID         string `json:"id"`
-	Method     string `json:"method"`
-	CapturedAt string `json:"capturedAt"`
-	SentAt     string `json:"sentAt"`
-	CardNumber string `json:"cardNumber"`
-	StaffCode  string `json:"staffCode"`
-	Approver   string `json:"approver"`
-	PIN        string `json:"pin"`
-	Reason     string `json:"reason"`
+	ID         string  `json:"id"`
+	Method     string  `json:"method"`
+	CapturedAt string  `json:"capturedAt"`
+	SentAt     string  `json:"sentAt"`
+	CardCode   string  `json:"cardCode"`
+	CardNumber string  `json:"cardNumber"`
+	StaffID    int64   `json:"staffId"`
+	MatchScore float64 `json:"matchScore"`
+	Reason     string  `json:"reason"`
 }
 
 func (s *server) kioskEvent(w http.ResponseWriter, r *http.Request) {
@@ -129,51 +168,54 @@ func (s *server) kioskEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 422 means "never": a desktop computer then sets a saved tap aside instead of retrying.
-	if (in.Method == "card" && !group.Settings.AllowCard) || (in.Method == "manual" && !group.Settings.AllowManual) {
+	if (in.Method == "face" && !group.Settings.ShowFace) || (in.Method == "card" && !group.Settings.AllowCard) || (in.Method == "manual" && !group.Settings.AllowManual) {
 		fail(w, 422, "That check-in method is switched off for this screen.")
 		return
 	}
 	event := store.Event{ID: in.ID, DeviceID: computer.ID, Method: in.Method, CapturedAt: captured, ReceivedAt: now,
 		ClockFlag: sent.Sub(now).Abs() > clockTolerance || captured.Sub(sent) > time.Minute}
 
+	cardInput := in.CardCode
+	if cardInput == "" {
+		cardInput = in.CardNumber
+	}
+
 	var person store.Staff
 	var found error
 	switch in.Method {
-	case "card":
-		number, ok := text(in.CardNumber, 1, 64)
-		if !ok {
-			fail(w, 400, "The card number is missing or too long.")
+	case "face":
+		if in.StaffID <= 0 || math.IsNaN(in.MatchScore) || math.IsInf(in.MatchScore, 0) || in.MatchScore < 0.36 || in.MatchScore > 1.0 {
+			fail(w, 400, "Face check-in is missing a valid match.")
 			return
 		}
-		event.Submitted = number
-		person, found = s.store.ActiveStaffByCard(r.Context(), group.ID, number)
+		event.Submitted = fmt.Sprintf("face:%.3f", in.MatchScore)
+		person, found = s.store.ActiveStaffByID(r.Context(), group.ID, in.StaffID)
+		if found == nil && !person.FaceUsable() {
+			found = store.ErrNotFound
+		}
+	case "card":
+		code, ok := text(cardInput, 1, 64)
+		if !ok {
+			fail(w, 400, "The card code is missing or too long.")
+			return
+		}
+		event.Submitted = code
+		person, found = s.store.ActiveStaffByCard(r.Context(), group.ID, code)
 	case "manual":
-		code, okCode := text(in.StaffCode, 1, 64)
+		code, okCode := text(cardInput, 1, 64)
 		reason, okReason := text(in.Reason, 1, 200)
 		if !okCode || !okReason {
-			fail(w, 400, "Manual entry needs a staff ID and a reason.")
+			fail(w, 400, "Manual entry needs a card code and a reason.")
 			return
 		}
 		if captured.Sub(now).Abs() > manualTolerance {
 			fail(w, 400, "Manual entry must use the current time. Check this computer's clock.")
 			return
 		}
-		approver, err := s.store.CheckSecret(r.Context(), strings.ToLower(strings.TrimSpace(in.Approver)), store.PIN, now, s.matcher(in.PIN))
-		switch {
-		case errors.Is(err, store.ErrLocked):
-			fail(w, 429, "Too many wrong PIN tries. Wait 15 minutes.")
-			return
-		case errors.Is(err, store.ErrWrongSecret):
-			fail(w, 403, "Approver name or PIN is wrong.")
-			return
-		case err != nil:
-			failStore(w, err)
-			return
-		}
-		event.Submitted, event.Reason, event.ApproverID = code, reason, &approver.ID
-		person, found = s.store.ActiveStaffByCode(r.Context(), group.ID, code)
+		event.Submitted, event.Reason = code, reason
+		person, found = s.store.ActiveStaffByCard(r.Context(), group.ID, code)
 	default:
-		fail(w, 400, "The check-in method must be card or manual.")
+		fail(w, 400, "The check-in method must be face, card or manual.")
 		return
 	}
 	switch {
@@ -212,9 +254,27 @@ func (s *server) kioskEvent(w http.ResponseWriter, r *http.Request) {
 	if !added {
 		outcome = "duplicate"
 	}
-	writeJSON(w, 200, map[string]string{"outcome": outcome, "name": saved.Name, "status": string(row.Record.Status),
+	reply := map[string]string{"outcome": outcome, "name": saved.Name, "status": string(row.Record.Status),
 		"direction": attendance.Direction(saved.CapturedAt, dayRules),
-		"time":      attendance.ClockOf(saved.CapturedAt, dayRules.Location).String()})
+		"time":      attendance.ClockOf(saved.CapturedAt, dayRules.Location).String()}
+	if err := s.addPhotoRef(r, reply, saved.StaffID); err != nil {
+		failStore(w, err)
+		return
+	}
+	writeJSON(w, 200, reply)
+}
+
+// addPhotoRef tells the screen which photo to show, only when the person has one.
+func (s *server) addPhotoRef(r *http.Request, into map[string]string, staffID *int64) error {
+	if staffID == nil {
+		return nil
+	}
+	person, err := s.store.StaffByID(r.Context(), *staffID)
+	if err != nil || person.Photo == "" {
+		return err
+	}
+	into["staffId"], into["photo"] = strconv.FormatInt(person.ID, 10), person.Photo
+	return nil
 }
 
 func pathID(r *http.Request) int64 {

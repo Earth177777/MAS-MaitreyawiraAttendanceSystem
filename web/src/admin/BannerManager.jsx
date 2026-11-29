@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { api } from '../lib/api.js'
 import Icon from '../ui/Icon.jsx'
+import { BLOCK, BTN_PRIMARY, BTN_SMALL, EMPTY, SMALL } from '../ui/styles.js'
+import { useConfirm } from '../ui/useConfirm.jsx'
 import { LoadState, useLoad } from './shared.jsx'
 
 export default function BannerManager({ group, onSignedOut }) {
@@ -33,8 +35,9 @@ export default function BannerManager({ group, onSignedOut }) {
     load.reload()
   }
 
+  const [confirm, confirmWindow] = useConfirm()
   const remove = async (id, position) => {
-    if (!window.confirm(`Remove banner ${position}? Check-in screens stop showing it.`)) return
+    if (!(await confirm({ title: `Remove banner ${position}?`, message: 'Check-in screens stop showing it.', action: 'Remove banner' }))) return
     try {
       await api(`/admin/banners/${id}`, { method: 'DELETE' })
       setMessage('Banner removed.')
@@ -46,33 +49,34 @@ export default function BannerManager({ group, onSignedOut }) {
   }
 
   return (
-    <section className="block" aria-labelledby="banners-title">
-      <div className="block-head">
+    <section className={BLOCK} aria-labelledby="banners-title">
+      <div className="flex justify-between items-start flex-wrap gap-3 mb-5">
         <div>
-          <h2 id="banners-title">Idle banners</h2>
-          <small>Idle screens show them on the left side, in this order, 8 seconds each. PNG, JPEG or WebP, up to 5 MB each.</small>
+          <h2 id="banners-title" className="text-base font-semibold text-ink">Idle banners</h2>
+          <small className={`${SMALL} block max-w-[52ch]`}>Idle screens show them on the left side, in this order, 8 seconds each. PNG, JPEG or WebP, up to 5 MB each.</small>
         </div>
-        <label className={`button primary${busy || rows.length >= max ? ' off' : ''}`}>
-          <Icon name="upload" />Add images
-          <input className="hidden" type="file" multiple accept="image/png,image/jpeg,image/webp" disabled={busy || rows.length >= max} onChange={upload} />
+        <label className={`${BTN_PRIMARY}${busy || rows.length >= max ? ' opacity-50 pointer-events-none' : ''}`}>
+          <Icon name="upload" size={18} />Add images
+          <input className="sr-only" type="file" multiple accept="image/png,image/jpeg,image/webp" disabled={busy || rows.length >= max} onChange={upload} />
         </label>
       </div>
       <LoadState load={load} />
-      {load.data && rows.length === 0 && <p className="empty">No banners yet. Idle screens keep showing the clock.</p>}
+      {load.data && rows.length === 0 && <p className={EMPTY}>No banners of your own yet. Idle screens show the built-in ones: the point system (mps.maitreyawira.com), MITC and a test banner. Your uploads replace all three.</p>}
       {rows.length > 0 && (
-        <ol className="thumbs">
+        <ol className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           {rows.map((row, i) => (
-            <li key={row.id}>
-              <img src={`/api/admin/banners/${row.id}`} alt={`Banner ${i + 1}`} />
-              <div className="row between">
-                <span>{i + 1} of {rows.length}</span>
-                <button type="button" className="button small" aria-label={`Remove banner ${i + 1}`} onClick={() => remove(row.id, i + 1)}>Remove</button>
+            <li key={row.id} className="p-2.5 rounded-xl border border-line bg-subtle/40">
+              <img className="block w-full aspect-video mb-2.5 object-contain rounded-lg bg-[#0e1011]" src={`/api/admin/banners/${row.id}`} alt={`Banner ${i + 1}`} />
+              <div className="flex items-center justify-between gap-3">
+                <span className={SMALL}>{i + 1} of {rows.length}</span>
+                <button type="button" className={BTN_SMALL} aria-label={`Remove banner ${i + 1}`} onClick={() => remove(row.id, i + 1)}>Remove</button>
               </div>
             </li>
           ))}
         </ol>
       )}
-      <p role="status">{message}</p>
+      {message && <p className={`${SMALL} mt-3`} role="status">{message}</p>}
+      {confirmWindow}
     </section>
   )
 }

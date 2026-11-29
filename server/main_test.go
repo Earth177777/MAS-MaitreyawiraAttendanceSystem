@@ -19,3 +19,27 @@ func TestServerStaysOnThisComputerUnlessAllowed(t *testing.T) {
 		t.Errorf("explicit permission refused: %v", err)
 	}
 }
+
+// Behind an HTTPS proxy the server itself sees plain HTTP, so it must be told to mark sign-in
+// cookies as HTTPS only.
+func TestSecureCookiesSetting(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "0": false, "1": true} {
+		opts, err := serverOptions(func(name string) string {
+			if name == "MAS_SECURE_COOKIES" {
+				return value
+			}
+			return ""
+		})
+		if err != nil || opts.SecureCookies != want {
+			t.Errorf("MAS_SECURE_COOKIES=%q: got %v, %v; want %v", value, opts.SecureCookies, err, want)
+		}
+	}
+	if _, err := serverOptions(func(name string) string {
+		if name == "MAS_SECURE_COOKIES" {
+			return "yes"
+		}
+		return ""
+	}); err == nil {
+		t.Error("MAS_SECURE_COOKIES=yes was accepted; only 1 or 0 should be")
+	}
+}
